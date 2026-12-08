@@ -1,14 +1,84 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AgentState, Diagnostics, TranscriptEntry } from "../types";
 
-type SessionResult = {
-  state: AgentState; error: string | null; transcript: TranscriptEntry[]; muted: boolean;
-  level: number; diagnostics: Diagnostics; startedAt: number | null;
-  start: () => Promise<void>; end: () => void; toggleMute: () => void; interrupt: () => void;
+type SessionSetup = {
+  model: string;
+  generationConfig: { responseModalities: string[] };
+  systemInstruction?: { parts: Array<{ text: string }> };
+  inputAudioTranscription?: Record<string, never>;
+  outputAudioTranscription?: Record<string, never>;
 };
 
-const emptyDiagnostics: Diagnostics = { rttMs: null, packetsLost: null, bitrateKbps: null, connection: "Offline", startedAt: null };
+type TokenResponse = {
+  token?: unknown;
+  setup?: unknown;
+  error?: unknown;
+};
+
+type GeminiServerMessage = {
+  setupComplete?: object;
+  error?: { message?: string };
+  serverContent?: {
+    inputTranscription?: { text?: string };
+    outputTranscription?: { text?: string };
+    modelTurn?: { parts?: Array<{ inlineData?: { data?: string } }> };
+    interrupted?: boolean;
+    turnComplete?: boolean;
+  };
+};
+
+type SessionResult = {
+  state: AgentState;
+  error: string | null;
+  transcript: TranscriptEntry[];
+  muted: boolean;
+  level: number;
+  diagnostics: Diagnostics;
+  startedAt: number | null;
+  start: () => Promise<void>;
+  end: () => void;
+  toggleMute: () => void;
+  interrupt: () => void;
+};
+
+const emptyDiagnostics: Diagnostics = { connection: "Offline", startedAt: null };
 const makeId = () => globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
+const INPUT_RATE = 16_000;
+const OUTPUT_RATE = 24_000;
+
+function resampleToPcm16(input: Float32Array, inputRate: number): Int16Array {
+  const outputLength = Math.floor(input.length * INPUT_RATE / inputRate);
+  const output = new Int16Array(outputLength);
+  for (let i = 0; i < outputLength; i += 1) {
+    const position = i * inputRate / INPUT_RATE;
+    const left = Math.floor(position);
+    const right = Math.min(left + 1, input.length - 1);
+    const fraction = position - left;
+    const sample = Math.max(-1, Math.min(1, input[left] + (input[right] - input[left]) * fraction));
+    output[i] = sample < 0 ? sample * 0x8000 : sample * 0x7fff;
+  }
+  return output;
+}
+
+function encodeBase64(samples: Int16Array): string {
+  const bytes = new Uint8Array(samples.length * 2);
+  const view = new DataView(bytes.buffer);
+  for (let i = 0; i < samples.length; i += 1) view.setInt16(i * 2, samples[i], true);
+  let binary = "";
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(offset, Math.min(offset + 0x8000, bytes.length)));
+  }
+  return btoa(binary);
+}
+
+function decodePcm16(base64: string): Float32Array {
+  const binary = atob(base64);
+  const view = new DataView(new ArrayBuffer(binary.length));
+  for (let i = 0; i < binary.length; i += 1) view.setUint8(i, binary.charCodeAt(i));
+  const samples = new Float32Array(Math.floor(binary.length / 2));
+  for (let i = 0; i < samples.length; i += 1) samples[i] = view.getInt16(i * 2, true) / 0x8000;
+  return samples;
+}
 
 export function useRealtimeSession(): SessionResult {
   const [state, setState] = useState<AgentState>("disconnected");
@@ -18,23 +88,27 @@ export function useRealtimeSession(): SessionResult {
   const [level, setLevel] = useState(0);
   const [diagnostics, setDiagnostics] = useState<Diagnostics>(emptyDiagnostics);
   const [startedAt, setStartedAt] = useState<number | null>(null);
-  const pcRef = useRef<RTCPeerConnection | null>(null);
-  const dcRef = useRef<RTCDataChannel | null>(null);
+  const socketRef = useRef<WebSocket | null>(null);
+  const socketReadyRef = useRef(false);
   const micRef = useRef<MediaStream | null>(null);
-  const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
+  const sourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
+  const processorRef = useRef<ScriptProcessorNode | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
+  const playbackSourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
+  const nextPlaybackTimeRef = useRef(0);
+  const ignoreOutputRef = useRef(false);
   const rafRef = useRef<number>(0);
-  const statsTimerRef = useRef<number>(0);
-  const transcriptBuffers = useRef<Map<string, string>>(new Map());
-  const previousOutbound = useRef<{ bytes: number; timestamp: number } | null>(null);
-  const frameCounter = useRef(0);
+  const levelFrameRef = useRef(0);
+  const transcriptBuffersRef = useRef<{ user: { id: string; text: string } | null; assistant: { id: string; text: string } | null }>({ user: null, assistant: null });
   const startingRef = useRef(false);
   const startRef = useRef<(() => Promise<void>) | null>(null);
   const retryTimerRef = useRef<number | null>(null);
   const retryCountRef = useRef(0);
   const restoreContextRef = useRef(false);
   const transcriptRef = useRef<TranscriptEntry[]>([]);
+  const mountedRef = useRef(false);
+  const sessionIdRef = useRef(0);
 
   const addTranscript = useCallback((entry: TranscriptEntry) => {
     setTranscript((current) => {
@@ -45,179 +119,324 @@ export function useRealtimeSession(): SessionResult {
     });
   }, []);
 
-  const sendEvent = useCallback((event: Record<string, unknown>) => {
-    const channel = dcRef.current;
-    if (channel?.readyState === "open") channel.send(JSON.stringify(event));
+  const appendTranscript = useCallback((role: "user" | "assistant", delta: string) => {
+    if (!delta.trim()) return;
+    let buffer = transcriptBuffersRef.current[role];
+    if (!buffer) {
+      buffer = { id: makeId(), text: "" };
+      transcriptBuffersRef.current[role] = buffer;
+    }
+    buffer.text += delta;
+    addTranscript({ id: buffer.id, role, text: buffer.text.trimStart(), time: Date.now(), partial: true });
+  }, [addTranscript]);
+
+  const finalizeTranscript = useCallback((role: "user" | "assistant") => {
+    const buffer = transcriptBuffersRef.current[role];
+    if (buffer?.text.trim()) addTranscript({ id: buffer.id, role, text: buffer.text.trim(), time: Date.now(), partial: false });
+    transcriptBuffersRef.current[role] = null;
+  }, [addTranscript]);
+
+  const stopPlayback = useCallback(() => {
+    for (const source of playbackSourcesRef.current) {
+      source.onended = null;
+      try { source.stop(); } catch { /* The source may already have ended. */ }
+      source.disconnect();
+    }
+    playbackSourcesRef.current.clear();
+    nextPlaybackTimeRef.current = audioContextRef.current?.currentTime ?? 0;
   }, []);
 
   const cleanup = useCallback(() => {
     window.cancelAnimationFrame(rafRef.current);
-    window.clearInterval(statsTimerRef.current);
-    if (retryTimerRef.current !== null) { window.clearTimeout(retryTimerRef.current); retryTimerRef.current = null; }
-    startingRef.current = false;
-    dcRef.current?.close(); dcRef.current = null;
-    pcRef.current?.getSenders().forEach((sender) => sender.track?.stop());
-    pcRef.current?.close(); pcRef.current = null;
-    micRef.current?.getTracks().forEach((track) => track.stop()); micRef.current = null;
-    if (remoteAudioRef.current) { remoteAudioRef.current.pause(); remoteAudioRef.current.srcObject = null; remoteAudioRef.current.remove(); remoteAudioRef.current = null; }
-    analyserRef.current?.disconnect(); analyserRef.current = null;
-    void audioContextRef.current?.close(); audioContextRef.current = null;
-    setLevel(0); setMuted(false); setDiagnostics(emptyDiagnostics);
-  }, []);
+    if (retryTimerRef.current !== null) {
+      window.clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+    const socket = socketRef.current;
+    socketRef.current = null;
+    socketReadyRef.current = false;
+    if (socket && socket.readyState < WebSocket.CLOSING) socket.close();
+    if (processorRef.current) {
+      processorRef.current.onaudioprocess = null;
+      processorRef.current.disconnect();
+      processorRef.current = null;
+    }
+    sourceRef.current?.disconnect();
+    sourceRef.current = null;
+    stopPlayback();
+    analyserRef.current?.disconnect();
+    analyserRef.current = null;
+    micRef.current?.getTracks().forEach((track) => track.stop());
+    micRef.current = null;
+    void audioContextRef.current?.close();
+    audioContextRef.current = null;
+    ignoreOutputRef.current = false;
+  }, [stopPlayback]);
 
   const end = useCallback(() => {
-    cleanup(); previousOutbound.current = null; retryCountRef.current = 0; restoreContextRef.current = false; transcriptRef.current = []; setState("disconnected"); setError(null); setStartedAt(null);
+    sessionIdRef.current += 1;
+    cleanup();
+    startingRef.current = false;
+    retryCountRef.current = 0;
+    restoreContextRef.current = false;
+    transcriptRef.current = [];
+    transcriptBuffersRef.current = { user: null, assistant: null };
+    if (!mountedRef.current) return;
+    setState("disconnected");
+    setError(null);
+    setStartedAt(null);
+    setMuted(false);
+    setLevel(0);
+    setDiagnostics(emptyDiagnostics);
+    setTranscript([]);
   }, [cleanup]);
 
   const start = useCallback(async () => {
-    if (startingRef.current || pcRef.current) return;
+    if (startingRef.current || socketRef.current) return;
+    const attemptId = ++sessionIdRef.current;
     startingRef.current = true;
-    cleanup(); startingRef.current = true; setError(null); setState("connecting");
-    if (!restoreContextRef.current) { setTranscript([]); transcriptRef.current = []; }
-    transcriptBuffers.current.clear();
+    cleanup();
+    startingRef.current = true;
+    if (!mountedRef.current) {
+      startingRef.current = false;
+      return;
+    }
+    setError(null);
+    setState("connecting");
+    setMuted(false);
+    setLevel(0);
+    setStartedAt(null);
+    setDiagnostics({ connection: "Connecting", startedAt: null });
+    if (!restoreContextRef.current) {
+      setTranscript([]);
+      transcriptRef.current = [];
+    }
+    transcriptBuffersRef.current = { user: null, assistant: null };
     try {
       if (!navigator.mediaDevices?.getUserMedia) throw new Error("Microphone access requires HTTPS or localhost and a supported browser.");
-      // Ask for mic permission before minting credentials, so permission failures don't consume a token.
-      const mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 }, video: false });
-      micRef.current = mic;
-      const tokenResponse = await fetch("/api/realtime/token", { method: "POST", headers: { "Content-Type": "application/json" } });
-      const tokenPayload = await tokenResponse.json().catch(() => ({}));
-      if (!tokenResponse.ok) throw new Error(tokenPayload.error || `Could not create session (${tokenResponse.status}).`);
-      const ephemeralKey = tokenPayload.value as string;
-      if (!ephemeralKey) throw new Error("The server did not return a client credential.");
-
-      const pc = new RTCPeerConnection(); pcRef.current = pc;
-      const audio = document.createElement("audio"); audio.autoplay = true; audio.setAttribute("playsinline", ""); audio.setAttribute("aria-hidden", "true"); audio.style.display = "none"; document.body.appendChild(audio);
-      remoteAudioRef.current = audio;
-      pc.ontrack = (event) => {
-        audio.srcObject = event.streams[0];
-        void audio.play().catch(() => setError("Audio playback is blocked. Interact with the page and try again."));
-        const context = new AudioContext(); audioContextRef.current = context;
-        const source = context.createMediaStreamSource(event.streams[0]);
-        const analyser = context.createAnalyser(); analyser.fftSize = 256; analyser.smoothingTimeConstant = 0.82;
-        source.connect(analyser); analyserRef.current = analyser;
-        const data = new Uint8Array(analyser.frequencyBinCount);
-        const draw = () => {
-          if (!analyserRef.current) return;
-          analyserRef.current.getByteTimeDomainData(data);
-          let sum = 0; for (const sample of data) { const value = (sample - 128) / 128; sum += value * value; }
-          if (frameCounter.current++ % 3 === 0) setLevel(Math.min(1, Math.sqrt(sum / data.length) * 3.2));
-          rafRef.current = requestAnimationFrame(draw);
-        };
-        draw();
-      };
-      pc.onconnectionstatechange = () => {
-        const connection = pc.connectionState;
-        setDiagnostics((d) => ({ ...d, connection: connection[0]?.toUpperCase() + connection.slice(1) }));
-        if (connection === "connected") { setState((s) => s === "connecting" ? "listening" : s); retryCountRef.current = 0; }
-        if (connection === "failed" || connection === "disconnected") {
-          if (retryCountRef.current < 1 && retryTimerRef.current === null) {
-            retryCountRef.current += 1; restoreContextRef.current = true;
-            setState("connecting"); setError("Connection interrupted. Reconnecting…");
-            retryTimerRef.current = window.setTimeout(() => {
-              retryTimerRef.current = null;
-              if (pcRef.current?.connectionState === "connected") { restoreContextRef.current = false; setError(null); setState("listening"); return; }
-              cleanup(); void startRef.current?.();
-            }, 1800);
-          } else {
-            cleanup(); setState("error"); setError(connection === "failed" ? "Connection failed. Check your network and try again." : "Connection interrupted. Please reconnect.");
-          }
-        }
-      };
-      mic.getTracks().forEach((track) => pc.addTrack(track, mic));
-      const channel = pc.createDataChannel("realtime-events"); dcRef.current = channel;
-      channel.onopen = () => {
-        setState("listening");
-        if (restoreContextRef.current) {
-          const context = transcriptRef.current.slice(-12).map((item) => `${item.role === "user" ? "User" : "Assistant"}: ${item.text}`).join("\n");
-          if (context) channel.send(JSON.stringify({ type: "session.update", session: { instructions: `You are an AI voice assistant; be transparent that you are AI, never imply you are human. Speak naturally and concisely, and code-switch naturally between English, Hindi and Hinglish to match the user. The connection has been restored. Use this recent transcript only as continuity context; do not repeat it unless asked.\n${context}` } }));
-          restoreContextRef.current = false;
-        }
-      };
-      channel.onmessage = (message) => {
-        let event: any; try { event = JSON.parse(message.data); } catch { return; }
-        switch (event.type) {
-          case "input_audio_buffer.speech_started": setState("listening"); break;
-          case "input_audio_buffer.speech_stopped": setState("thinking"); break;
-          case "conversation.item.input_audio_transcription.completed":
-            if (event.transcript?.trim()) addTranscript({ id: event.item_id || makeId(), role: "user", text: event.transcript.trim(), time: Date.now() });
-            break;
-          case "conversation.item.input_audio_transcription.failed":
-            console.warn("Input transcription unavailable", event.error?.code || "unknown"); break;
-          case "response.created": setState("thinking"); break;
-          case "response.output_audio.delta": setState("speaking"); break;
-          case "response.output_audio_transcript.delta": {
-            const id = event.item_id || event.response_id || "assistant-live";
-            const text = (transcriptBuffers.current.get(id) || "") + (event.delta || "");
-            transcriptBuffers.current.set(id, text);
-            addTranscript({ id, role: "assistant", text, time: Date.now(), partial: true }); break;
-          }
-          case "response.output_audio_transcript.done": {
-            const id = event.item_id || event.response_id || "assistant-live";
-            const text = event.transcript || transcriptBuffers.current.get(id) || "";
-            if (text.trim()) addTranscript({ id, role: "assistant", text: text.trim(), time: Date.now(), partial: false });
-            transcriptBuffers.current.delete(id); break;
-          }
-          case "response.output_text.delta": {
-            const id = event.item_id || event.response_id || "assistant-live";
-            const text = (transcriptBuffers.current.get(id) || "") + (event.delta || "");
-            transcriptBuffers.current.set(id, text);
-            addTranscript({ id, role: "assistant", text, time: Date.now(), partial: true }); break;
-          }
-          case "response.done": setState("listening"); break;
-          case "error": cleanup(); setState("error"); setError(event.error?.message || "Realtime session error."); break;
-          default: break;
-        }
-      };
-      channel.onerror = () => { cleanup(); setState("error"); setError("Realtime event channel encountered an error."); };
-
-      const offer = await pc.createOffer(); await pc.setLocalDescription(offer);
-      const sdpResponse = await fetch("https://api.openai.com/v1/realtime/calls", {
-        method: "POST", body: offer.sdp, headers: { Authorization: `Bearer ${ephemeralKey}`, "Content-Type": "application/sdp" }
+      const mic = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+        video: false
       });
-      if (!sdpResponse.ok) {
-        const detail = await sdpResponse.text(); throw new Error(`Realtime connection rejected (${sdpResponse.status}): ${detail.slice(0, 240)}`);
+      if (!mountedRef.current || attemptId !== sessionIdRef.current) {
+        mic.getTracks().forEach((track) => track.stop());
+        return;
       }
-      await pc.setRemoteDescription({ type: "answer", sdp: await sdpResponse.text() });
-      startingRef.current = false;
-      const now = Date.now(); setStartedAt(now); setDiagnostics({ ...emptyDiagnostics, connection: "Connecting", startedAt: now });
-      statsTimerRef.current = window.setInterval(async () => {
-        const connection = pcRef.current; if (!connection) return;
+      micRef.current = mic;
+
+      const tokenResponse = await fetch("/api/realtime/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ eligibilityConfirmed: true })
+      });
+      const tokenPayload = await tokenResponse.json().catch((): TokenResponse => ({}));
+      if (!mountedRef.current || attemptId !== sessionIdRef.current) return;
+      if (!tokenResponse.ok) {
+        const message = typeof tokenPayload.error === "string" ? tokenPayload.error : `Could not create session (${tokenResponse.status}).`;
+        throw new Error(message);
+      }
+      if (typeof tokenPayload.token !== "string" || !tokenPayload.token || !tokenPayload.setup || typeof tokenPayload.setup !== "object") {
+        throw new Error("The server returned an invalid Gemini Live credential.");
+      }
+      if (!mountedRef.current) {
+        startingRef.current = false;
+        return;
+      }
+
+      const setup = structuredClone(tokenPayload.setup) as SessionSetup;
+      if (restoreContextRef.current && setup.systemInstruction?.parts[0]) {
+        const context = transcriptRef.current.slice(-12).map((item) => `${item.role === "user" ? "User" : "Assistant"}: ${item.text}`).join("\n");
+        if (context) setup.systemInstruction.parts[0].text += `\nThe connection was restored. Use this recent transcript only as continuity context; do not repeat it unless asked.\n${context}`;
+      }
+      const socketUrl = `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained?access_token=${encodeURIComponent(tokenPayload.token)}`;
+      const context = new AudioContext();
+      audioContextRef.current = context;
+      await context.resume();
+      if (!mountedRef.current || attemptId !== sessionIdRef.current) return;
+      const socket = new WebSocket(socketUrl);
+      socketRef.current = socket;
+      const inputSource = context.createMediaStreamSource(mic);
+      const processor = context.createScriptProcessor(4096, 1, 1);
+      const silentGain = context.createGain();
+      silentGain.gain.value = 0;
+      inputSource.connect(processor);
+      processor.connect(silentGain);
+      silentGain.connect(context.destination);
+      sourceRef.current = inputSource;
+      processorRef.current = processor;
+      const analyser = context.createAnalyser();
+      analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.82;
+      analyser.connect(context.destination);
+      analyserRef.current = analyser;
+      const levelData = new Uint8Array(analyser.frequencyBinCount);
+
+      processor.onaudioprocess = (event) => {
+        if (!socketReadyRef.current || socket.readyState !== WebSocket.OPEN) return;
+        const samples = resampleToPcm16(event.inputBuffer.getChannelData(0), context.sampleRate);
+        if (samples.length) {
+          socket.send(JSON.stringify({ realtimeInput: { audio: { data: encodeBase64(samples), mimeType: `audio/pcm;rate=${INPUT_RATE}` } } }));
+        }
+        event.outputBuffer.getChannelData(0).fill(0);
+      };
+
+      const drawLevel = () => {
+        if (!analyserRef.current || !mountedRef.current) return;
+        analyserRef.current.getByteTimeDomainData(levelData);
+        let sum = 0;
+        for (const sample of levelData) {
+          const value = (sample - 128) / 128;
+          sum += value * value;
+        }
+        if (levelFrameRef.current++ % 3 === 0) setLevel(Math.min(1, Math.sqrt(sum / levelData.length) * 3.2));
+        rafRef.current = requestAnimationFrame(drawLevel);
+      };
+      drawLevel();
+
+      const playAudio = (base64: string) => {
+        if (ignoreOutputRef.current || !audioContextRef.current || !analyserRef.current) return;
+        const audioContext = audioContextRef.current;
+        const samples = decodePcm16(base64);
+        if (!samples.length) return;
+        const buffer = audioContext.createBuffer(1, samples.length, OUTPUT_RATE);
+        buffer.getChannelData(0).set(samples);
+        const source = audioContext.createBufferSource();
+        source.buffer = buffer;
+        source.connect(analyserRef.current);
+        source.onended = () => {
+          playbackSourcesRef.current.delete(source);
+          source.disconnect();
+          if (playbackSourcesRef.current.size === 0 && socketReadyRef.current && mountedRef.current) setState("listening");
+        };
+        const playAt = Math.max(audioContext.currentTime, nextPlaybackTimeRef.current);
+        source.start(playAt);
+        nextPlaybackTimeRef.current = playAt + buffer.duration;
+        playbackSourcesRef.current.add(source);
+      };
+
+      socket.onopen = () => {
+        if (socketRef.current !== socket) return;
+        socket.send(JSON.stringify({ setup }));
+      };
+      socket.onmessage = (message) => {
+        if (socketRef.current !== socket || !mountedRef.current || typeof message.data !== "string") return;
+        let event: GeminiServerMessage;
         try {
-          const stats = await connection.getStats(); let rtt: number | null = null; let lost: number | null = null; let bitrate: number | null = null;
-          stats.forEach((report) => {
-            if (report.type === "candidate-pair" && report.state === "succeeded" && report.currentRoundTripTime != null) rtt = Math.round(report.currentRoundTripTime * 1000);
-            if (report.type === "inbound-rtp" && report.kind === "audio") lost = report.packetsLost ?? 0;
-            if (report.type === "outbound-rtp" && report.kind === "audio" && report.bytesSent != null) {
-              const previous = previousOutbound.current;
-              if (previous && report.timestamp > previous.timestamp && report.bytesSent >= previous.bytes) bitrate = Math.round((report.bytesSent - previous.bytes) * 8 / (report.timestamp - previous.timestamp));
-              previousOutbound.current = { bytes: report.bytesSent, timestamp: report.timestamp };
-            }
-          });
-          setDiagnostics((d) => ({ ...d, rttMs: rtt, packetsLost: lost, bitrateKbps: bitrate }));
-        } catch { /* Stats are best-effort; never invent values. */ }
-      }, 2500);
+          event = JSON.parse(message.data) as GeminiServerMessage;
+        } catch {
+          setError("Gemini Live returned an unreadable event.");
+          return;
+        }
+        if (event.error?.message) {
+          cleanup();
+          startingRef.current = false;
+          setState("error");
+          setError(event.error.message);
+          return;
+        }
+        if (event.setupComplete) {
+          socketReadyRef.current = true;
+          startingRef.current = false;
+          retryCountRef.current = 0;
+          restoreContextRef.current = false;
+          setState("listening");
+          setError(null);
+          const now = Date.now();
+          setStartedAt(now);
+          setDiagnostics({ connection: "Connected", startedAt: now });
+        }
+        const content = event.serverContent;
+        if (!content) return;
+        if (content.inputTranscription?.text) {
+          appendTranscript("user", content.inputTranscription.text);
+          setState("thinking");
+        }
+        if (content.outputTranscription?.text) {
+          appendTranscript("assistant", content.outputTranscription.text);
+          if (!ignoreOutputRef.current) setState("speaking");
+        }
+        for (const part of content.modelTurn?.parts ?? []) {
+          if (part.inlineData?.data) {
+            if (!ignoreOutputRef.current) setState("speaking");
+            playAudio(part.inlineData.data);
+          }
+        }
+        if (content.interrupted) {
+          stopPlayback();
+          ignoreOutputRef.current = false;
+          finalizeTranscript("assistant");
+          setState("listening");
+        }
+        if (content.turnComplete) {
+          finalizeTranscript("user");
+          finalizeTranscript("assistant");
+          ignoreOutputRef.current = false;
+          if (playbackSourcesRef.current.size === 0) setState("listening");
+        }
+      };
+      socket.onerror = () => {
+        if (socketRef.current === socket && mountedRef.current) setError("Gemini Live connection error. Reconnecting…");
+      };
+      socket.onclose = () => {
+        if (socketRef.current !== socket || !mountedRef.current) return;
+        socketRef.current = null;
+        socketReadyRef.current = false;
+        startingRef.current = false;
+        setLevel(0);
+        if (retryCountRef.current < 1) {
+          retryCountRef.current += 1;
+          restoreContextRef.current = true;
+          cleanup();
+          setState("connecting");
+          setDiagnostics({ connection: "Reconnecting", startedAt: null });
+          setError("Connection interrupted. Reconnecting…");
+          retryTimerRef.current = window.setTimeout(() => {
+            retryTimerRef.current = null;
+            cleanup();
+            void startRef.current?.();
+          }, 1800);
+        } else {
+          cleanup();
+          startingRef.current = false;
+          setState("error");
+          setError("Connection interrupted. Please reconnect.");
+          setDiagnostics(emptyDiagnostics);
+        }
+      };
     } catch (caught) {
+      if (attemptId !== sessionIdRef.current) return;
       startingRef.current = false;
-      cleanup(); setState("error");
+      cleanup();
+      if (!mountedRef.current) return;
+      setState("error");
       const err = caught instanceof Error ? caught : new Error("Unable to start the voice session.");
       if (err.name === "NotAllowedError") setError("Microphone permission was denied. Allow microphone access in your browser settings.");
       else if (err.name === "NotFoundError") setError("No microphone was found. Connect a microphone and try again.");
       else setError(err.message);
     }
-  }, [addTranscript, cleanup]);
+  }, [appendTranscript, cleanup, finalizeTranscript, stopPlayback]);
 
   const toggleMute = useCallback(() => {
-    const next = !muted; micRef.current?.getAudioTracks().forEach((track) => { track.enabled = !next; }); setMuted(next);
+    const next = !muted;
+    micRef.current?.getAudioTracks().forEach((track) => { track.enabled = !next; });
+    setMuted(next);
   }, [muted]);
 
   const interrupt = useCallback(() => {
-    sendEvent({ type: "response.cancel" });
-    sendEvent({ type: "output_audio_buffer.clear" });
+    ignoreOutputRef.current = true;
+    stopPlayback();
     setState("listening");
-  }, [sendEvent]);
+  }, [stopPlayback]);
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      sessionIdRef.current += 1;
+      cleanup();
+    };
+  }, [cleanup]);
   useEffect(() => { startRef.current = start; }, [start]);
-  useEffect(() => () => cleanup(), [cleanup]);
+
   return { state, error, transcript, muted, level, diagnostics, startedAt, start, end, toggleMute, interrupt };
 }
