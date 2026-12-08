@@ -100,6 +100,7 @@ export function useRealtimeSession(): SessionResult {
   const ignoreOutputRef = useRef(false);
   const rafRef = useRef<number>(0);
   const levelFrameRef = useRef(0);
+  const connectionTimerRef = useRef<number | null>(null);
   const transcriptBuffersRef = useRef<{ user: { id: string; text: string } | null; assistant: { id: string; text: string } | null }>({ user: null, assistant: null });
   const startingRef = useRef(false);
   const startRef = useRef<(() => Promise<void>) | null>(null);
@@ -151,6 +152,10 @@ export function useRealtimeSession(): SessionResult {
     if (retryTimerRef.current !== null) {
       window.clearTimeout(retryTimerRef.current);
       retryTimerRef.current = null;
+    }
+    if (connectionTimerRef.current !== null) {
+      window.clearTimeout(connectionTimerRef.current);
+      connectionTimerRef.current = null;
     }
     const socket = socketRef.current;
     socketRef.current = null;
@@ -335,6 +340,10 @@ export function useRealtimeSession(): SessionResult {
           return;
         }
         if (event.setupComplete) {
+          if (connectionTimerRef.current !== null) {
+            window.clearTimeout(connectionTimerRef.current);
+            connectionTimerRef.current = null;
+          }
           socketReadyRef.current = true;
           startingRef.current = false;
           retryCountRef.current = 0;
@@ -403,6 +412,20 @@ export function useRealtimeSession(): SessionResult {
           setDiagnostics(emptyDiagnostics);
         }
       };
+      connectionTimerRef.current = window.setTimeout(() => {
+        connectionTimerRef.current = null;
+        if (socketRef.current !== socket || socketReadyRef.current || !mountedRef.current) return;
+        if (retryCountRef.current < 1) {
+          setError("Gemini Live setup timed out. Retrying once…");
+          socket.close(4000, "Setup timed out");
+        } else {
+          cleanup();
+          startingRef.current = false;
+          setState("error");
+          setDiagnostics(emptyDiagnostics);
+          setError("Gemini Live did not complete setup. Check the API key, model access, and network, then try again.");
+        }
+      }, 20_000);
     } catch (caught) {
       if (attemptId !== sessionIdRef.current) return;
       startingRef.current = false;
