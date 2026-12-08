@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: vox-voice-agent
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm run build
+    startCommand: npm --workspace server start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: TRUST_PROXY
+        value: "true"
