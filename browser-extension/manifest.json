@@ -1,0 +1,30 @@
+{
+  "manifest_version": 3,
+  "name": "VOX Browser Bridge",
+  "version": "1.0.0",
+  "description": "Lets VOX work on one website you explicitly authorize.",
+  "permissions": ["activeTab", "scripting", "storage"],
+  "host_permissions": [
+    "https://vox-voice-agent.onrender.com/*",
+    "http://localhost/*"
+  ],
+  "optional_host_permissions": ["http://*/*", "https://*/*"],
+  "action": {
+    "default_title": "Authorize this page for VOX",
+    "default_popup": "popup.html"
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://vox-voice-agent.onrender.com/*",
+        "http://localhost/*"
+      ],
+      "js": ["bridge.js"],
+      "run_at": "document_start"
+    }
+  ]
+}

@@ -1,0 +1,110 @@
+.browser-agent-card {
+  flex: 0 0 auto;
+  margin: 14px 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: rgba(255,255,255,.025);
+}
+
+.browser-agent-card.browser-agent-on {
+  border-color: rgba(116,187,172,.3);
+  background: rgba(71,146,128,.07);
+}
+
+.browser-agent-heading,
+.browser-agent-heading span:first-child,
+.browser-agent-actions {
+  display: flex;
+  align-items: center;
+}
+
+.browser-agent-heading {
+  justify-content: space-between;
+  color: #cdd1e0;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.browser-agent-heading span:first-child {
+  gap: 7px;
+}
+
+.browser-agent-heading span:last-child {
+  color: #9c9fb4;
+  font-size: 9px;
+  text-transform: uppercase;
+}
+
+.browser-agent-card p {
+  margin: 7px 0;
+  color: #8d94aa;
+  font-size: 10px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.browser-agent-card small {
+  display: block;
+  margin-top: 8px;
+  color: #777e94;
+  font-size: 9px;
+  line-height: 1.45;
+}
+
+.browser-agent-actions {
+  gap: 7px;
+}
+
+.browser-agent-actions button {
+  min-height: 31px;
+  border: 1px solid rgba(255,255,255,.09);
+  border-radius: 8px;
+  color: #dedcff;
+  background: #23263a;
+  font-size: 10px;
+}
+
+.browser-agent-actions button:first-child {
+  flex: 1;
+}
+
+.browser-agent-actions .browser-refresh {
+  width: 34px;
+  display: grid;
+  place-items: center;
+}
+
+.browser-confirm-backdrop {
+  position: fixed;
+  z-index: 20;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(4,6,12,.78);
+  backdrop-filter: blur(9px);
+}
+
+.browser-confirm-dialog {
+  width: min(100%, 440px);
+  padding: 25px;
+  border: 1px solid rgba(255,255,255,.12);
+  border-radius: 17px;
+  background: #141725;
+  box-shadow: 0 24px 80px rgba(0,0,0,.4);
+}
+
+.browser-confirm-dialog h2 {
+  margin: 10px 0;
+  color: #f3f3fb;
+  font-family: Manrope, sans-serif;
+  font-size: 20px;
+}
+
+.browser-confirm-dialog p {
+  color: #a7aec1;
+  font-size: 12px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}

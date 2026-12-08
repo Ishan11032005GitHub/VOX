@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AgentState, Diagnostics, TranscriptEntry } from "../types";
+import { detectResponseModeCommand } from "../responseMode.mjs";
+import type { ResponseMode } from "../responseMode.mjs";
 
 type SessionSetup = {
   model: string;
@@ -18,6 +20,9 @@ type TokenResponse = {
 type GeminiServerMessage = {
   setupComplete?: object;
   error?: { message?: string };
+  toolCall?: {
+    functionCalls?: Array<{ id?: string; name?: string; args?: unknown }>;
+  };
   serverContent?: {
     inputTranscription?: { text?: string };
     outputTranscription?: { text?: string };
@@ -32,13 +37,19 @@ type SessionResult = {
   error: string | null;
   transcript: TranscriptEntry[];
   muted: boolean;
+  responseMode: ResponseMode;
   level: number;
   diagnostics: Diagnostics;
   startedAt: number | null;
   start: () => Promise<void>;
   end: () => void;
   toggleMute: () => void;
+  toggleResponseMode: () => void;
   interrupt: () => void;
+};
+
+type SessionOptions = {
+  runBrowserTool: (name: string, args: unknown) => Promise<unknown>;
 };
 
 const emptyDiagnostics: Diagnostics = { connection: "Offline", startedAt: null };
@@ -80,11 +91,12 @@ function decodePcm16(base64: string): Float32Array {
   return samples;
 }
 
-export function useRealtimeSession(): SessionResult {
+export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionResult {
   const [state, setState] = useState<AgentState>("disconnected");
   const [error, setError] = useState<string | null>(null);
   const [transcript, setTranscript] = useState<TranscriptEntry[]>([]);
   const [muted, setMuted] = useState(false);
+  const [responseMode, setResponseMode] = useState<ResponseMode>("voice");
   const [level, setLevel] = useState(0);
   const [diagnostics, setDiagnostics] = useState<Diagnostics>(emptyDiagnostics);
   const [startedAt, setStartedAt] = useState<number | null>(null);
@@ -98,6 +110,8 @@ export function useRealtimeSession(): SessionResult {
   const playbackSourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
   const nextPlaybackTimeRef = useRef(0);
   const ignoreOutputRef = useRef(false);
+  const responseModeRef = useRef<ResponseMode>("voice");
+  const runBrowserToolRef = useRef(runBrowserTool);
   const rafRef = useRef<number>(0);
   const levelFrameRef = useRef(0);
   const connectionTimerRef = useRef<number | null>(null);
@@ -110,6 +124,7 @@ export function useRealtimeSession(): SessionResult {
   const transcriptRef = useRef<TranscriptEntry[]>([]);
   const mountedRef = useRef(false);
   const sessionIdRef = useRef(0);
+  runBrowserToolRef.current = runBrowserTool;
 
   const addTranscript = useCallback((entry: TranscriptEntry) => {
     setTranscript((current) => {
@@ -146,6 +161,12 @@ export function useRealtimeSession(): SessionResult {
     playbackSourcesRef.current.clear();
     nextPlaybackTimeRef.current = audioContextRef.current?.currentTime ?? 0;
   }, []);
+
+  const applyResponseMode = useCallback((mode: ResponseMode) => {
+    responseModeRef.current = mode;
+    if (mountedRef.current) setResponseMode(mode);
+    if (mode === "text") stopPlayback();
+  }, [stopPlayback]);
 
   const cleanup = useCallback(() => {
     window.cancelAnimationFrame(rafRef.current);
@@ -186,6 +207,7 @@ export function useRealtimeSession(): SessionResult {
     restoreContextRef.current = false;
     transcriptRef.current = [];
     transcriptBuffersRef.current = { user: null, assistant: null };
+    applyResponseMode("voice");
     if (!mountedRef.current) return;
     setState("disconnected");
     setError(null);
@@ -194,7 +216,7 @@ export function useRealtimeSession(): SessionResult {
     setLevel(0);
     setDiagnostics(emptyDiagnostics);
     setTranscript([]);
-  }, [cleanup]);
+  }, [applyResponseMode, cleanup]);
 
   const start = useCallback(async () => {
     if (startingRef.current || socketRef.current) return;
@@ -209,6 +231,7 @@ export function useRealtimeSession(): SessionResult {
     setError(null);
     setState("connecting");
     setMuted(false);
+    if (!restoreContextRef.current) applyResponseMode("voice");
     setLevel(0);
     setStartedAt(null);
     setDiagnostics({ connection: "Connecting", startedAt: null });
@@ -300,7 +323,7 @@ export function useRealtimeSession(): SessionResult {
       drawLevel();
 
       const playAudio = (base64: string) => {
-        if (ignoreOutputRef.current || !audioContextRef.current || !analyserRef.current) return;
+        if (ignoreOutputRef.current || responseModeRef.current === "text" || !audioContextRef.current || !analyserRef.current) return;
         const audioContext = audioContextRef.current;
         const samples = decodePcm16(base64);
         if (!samples.length) return;
@@ -364,11 +387,36 @@ export function useRealtimeSession(): SessionResult {
           setStartedAt(now);
           setDiagnostics({ connection: "Connected", startedAt: now });
         }
+        if (event.toolCall?.functionCalls?.length) {
+          setState("thinking");
+          void (async () => {
+            const functionResponses: Array<{ id: string; name: string; response: { result: string } }> = [];
+            for (const call of event.toolCall?.functionCalls ?? []) {
+              if (!call.id || !call.name) {
+                setError("Gemini requested a browser action with an invalid format.");
+                continue;
+              }
+              let result: unknown;
+              try {
+                result = await runBrowserToolRef.current(call.name, call.args);
+              } catch (caught) {
+                result = { error: caught instanceof Error ? caught.message : "The browser action failed." };
+              }
+              functionResponses.push({ id: call.id, name: call.name, response: { result: JSON.stringify(result ?? null) } });
+            }
+            if (functionResponses.length && socketRef.current === socket && socket.readyState === WebSocket.OPEN) {
+              socket.send(JSON.stringify({ toolResponse: { functionResponses } }));
+            }
+          })();
+        }
         const content = event.serverContent;
         if (!content) return;
         if (content.inputTranscription?.text) {
           appendTranscript("user", content.inputTranscription.text);
-          setState("thinking");
+          const currentUserText = transcriptBuffersRef.current.user?.text ?? content.inputTranscription.text;
+          const modeCommand = detectResponseModeCommand(currentUserText);
+          if (modeCommand && modeCommand !== responseModeRef.current) applyResponseMode(modeCommand);
+          if (responseModeRef.current === "voice") setState("thinking");
         }
         if (content.outputTranscription?.text) {
           appendTranscript("assistant", content.outputTranscription.text);
@@ -447,13 +495,17 @@ export function useRealtimeSession(): SessionResult {
       else if (err.name === "NotFoundError") setError("No microphone was found. Connect a microphone and try again.");
       else setError(err.message);
     }
-  }, [appendTranscript, cleanup, finalizeTranscript, stopPlayback]);
+  }, [appendTranscript, applyResponseMode, cleanup, finalizeTranscript, stopPlayback]);
 
   const toggleMute = useCallback(() => {
     const next = !muted;
     micRef.current?.getAudioTracks().forEach((track) => { track.enabled = !next; });
     setMuted(next);
   }, [muted]);
+
+  const toggleResponseMode = useCallback(() => {
+    applyResponseMode(responseModeRef.current === "voice" ? "text" : "voice");
+  }, [applyResponseMode]);
 
   const interrupt = useCallback(() => {
     ignoreOutputRef.current = true;
@@ -471,5 +523,5 @@ export function useRealtimeSession(): SessionResult {
   }, [cleanup]);
   useEffect(() => { startRef.current = start; }, [start]);
 
-  return { state, error, transcript, muted, level, diagnostics, startedAt, start, end, toggleMute, interrupt };
+  return { state, error, transcript, muted, responseMode, level, diagnostics, startedAt, start, end, toggleMute, toggleResponseMode, interrupt };
 }

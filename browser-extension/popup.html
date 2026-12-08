@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>VOX Browser Bridge</title>
+    <style>
+      body { width: 310px; margin: 0; padding: 18px; color: #eef0ff; background: #10131f; font: 14px/1.5 system-ui, sans-serif; }
+      h1 { margin: 0 0 6px; font-size: 17px; }
+      p { color: #a7aec4; font-size: 12px; }
+      .site { overflow-wrap: anywhere; color: #b8b2ff; }
+      button { width: 100%; margin-top: 10px; padding: 10px; border: 0; border-radius: 8px; color: white; background: #625bd6; font: inherit; cursor: pointer; }
+      button.secondary { color: #d7d9e8; background: #292e40; }
+      #status { min-height: 36px; margin-top: 12px; color: #9de0c8; }
+    </style>
+  </head>
+  <body>
+    <h1>VOX Browser Bridge</h1>
+    <p>Authorize only websites you trust. VOX reads visible page text only after you ask and approve sharing it with Gemini.</p>
+    <p>Current page: <span class="site" id="current-site">Checking…</span></p>
+    <button id="authorize">Allow this site for VOX</button>
+    <button id="disconnect" class="secondary">Revoke all VOX site access</button>
+    <div id="status" role="status" aria-live="polite"></div>
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

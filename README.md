@@ -9,6 +9,8 @@ A React + Vite + TypeScript voice interface with an Express credential service a
 - Server-minted, single-use ephemeral tokens. The permanent Gemini API key stays on the server.
 - Live user and assistant transcripts, an audio-reactive orb, and automatic speech interruption (barge-in).
 - Microphone mute, stop-audio control, session cleanup, connection state and one automatic reconnect attempt.
+- Spoken commands and a control button switch between voice replies and text-only playback; voice is the default.
+- Optional Chrome/Edge browser agent for one explicitly authorized tab, with per-site permissions and confirmation gates.
 - English, Hindi and Hinglish style instructions and AI identity disclosure.
 - A required audience and data-use confirmation before voice sessions.
 - Responsive dark UI and reduced-motion support.
@@ -22,9 +24,32 @@ React browser
   └─ POST /api/realtime/token ────────► Express
                                           └─ POST /v1beta/auth_tokens
                                              (permanent API key stays here)
+Chrome/Edge extension
+  ├─ user-granted permission for one selected website
+  └─ message bridge ◄─────────────────► VOX page
 ```
 
 The browser receives a single-use ephemeral token that can start a Live API WebSocket session. The Express service does not proxy live audio.
+
+## Voice and text reply modes
+
+Voice replies with live transcripts are the default. Say **“stop speaking,” “text only,”** or **“reply in text”** to mute local playback while continuing to show the assistant transcript. Say **“speak again,” “voice mode,”** or **“back to default”** to restore voice. The speaker button also toggles modes. Text-only mode mutes playback; Gemini still generates audio for the current Live session.
+
+## Browser agent (optional)
+
+The web app cannot access other tabs directly. Browser control is provided by a local Chrome/Edge Manifest V3 extension in `browser-extension/`.
+
+1. Open `chrome://extensions` (or `edge://extensions`), enable **Developer mode**, and choose **Load unpacked**.
+2. Select this project's `browser-extension` folder.
+3. Open a public website you want VOX to use. Click the VOX Browser Bridge extension and choose **Allow this site for VOX**. Grant access only to sites you trust; this selects that tab for the agent.
+4. Open VOX, start a conversation, and select **Enable browser tools**. Search and navigation require the corresponding site to have been authorized in the extension.
+5. Ask VOX to inspect or work on the selected page. Before visible page text or links are sent to Gemini, VOX asks for one-time confirmation. Form submissions always require a separate confirmation.
+
+Use **Revoke all VOX site access** in the extension popup to disconnect the selected tab and revoke VOX's optional website permissions.
+
+The extension does not access all tabs, run arbitrary page scripts, or handle password, payment, or security-code fields. It supports visible-page reading, visible-link listing, web search/navigation on authorized sites, filling non-sensitive fields, and confirmed form submission. It rejects non-HTTP(S), local-name, and IP-literal destinations. It does not bypass login, access controls, or site permissions.
+
+Page text and voice conversations are sent to Google Gemini. Free-tier content may be reviewed by humans or used to improve Google's services. Only share page content you are comfortable sending; do not authorize sensitive pages or enter confidential information. The extension is not published in a browser store; users must load it locally from the repository.
 
 ## Free-tier terms and audience
 
@@ -102,11 +127,14 @@ npm test
 1. **Eligibility and disclosure:** confirm no session can start until the age, region, and data-use notice is accepted.
 2. **Microphone permissions:** deny permission and confirm a clear error; allow permission and start a session.
 3. **Real audio path:** speak a unique phrase and confirm it appears as a user transcript; confirm the assistant transcript and audible response arrive.
-4. **Barge-in:** talk while the assistant speaks and confirm its response is interrupted. Also test **Stop audio**.
-5. **Mute:** mute, speak, and verify no user audio is sent; unmute and verify speech resumes.
-6. **Session continuity:** ask a follow-up that refers to the previous turn.
-7. **Cleanup:** end the call and verify the microphone indicator turns off and audio stops.
-8. **Network failure:** disable network during a call; verify the reconnect attempt, restored transcript context and manual retry after failure.
+4. **Reply modes:** ask VOX to switch to text-only and verify transcripts continue while local playback is silent; ask it to speak again and verify audio resumes.
+5. **Barge-in:** talk while the assistant speaks and confirm its response is interrupted. Also test **Stop audio**.
+6. **Mute:** mute, speak, and verify no user audio is sent; unmute and verify speech resumes.
+7. **Session continuity:** ask a follow-up that refers to the previous turn.
+8. **Cleanup:** end the call and verify the microphone indicator turns off and audio stops.
+9. **Network failure:** disable network during a call; verify the reconnect attempt, restored transcript context and manual retry after failure.
+10. **Browser permission:** install the extension, authorize one public tab, and confirm an unapproved site cannot be read or changed.
+11. **Browser safeguards:** verify page reading asks before sharing, non-sensitive field filling does not submit, form submission requires confirmation, and password/payment forms are rejected.
 
 ## Known limitations
 
@@ -115,6 +143,7 @@ npm test
 - `Stop audio` silences local playback; speaking over the assistant uses Gemini Live's automatic barge-in behavior.
 - Application-level authentication and server-enforced IP geoblocking are not bundled. The eligibility confirmation is self-attested and can be bypassed by direct API clients.
 - Browser support and autoplay policies vary. Serve over HTTPS and test target browsers.
+- Browser automation requires the local extension, a user-selected tab, and per-site permission. The hosted web deployment alone cannot control a user's browser.
 
 ## API references
 
