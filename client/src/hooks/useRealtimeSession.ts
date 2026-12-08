@@ -259,6 +259,7 @@ export function useRealtimeSession(): SessionResult {
       await context.resume();
       if (!mountedRef.current || attemptId !== sessionIdRef.current) return;
       const socket = new WebSocket(socketUrl);
+      socket.binaryType = "arraybuffer";
       socketRef.current = socket;
       const inputSource = context.createMediaStreamSource(mic);
       const processor = context.createScriptProcessor(4096, 1, 1);
@@ -324,10 +325,19 @@ export function useRealtimeSession(): SessionResult {
         socket.send(JSON.stringify({ setup }));
       };
       socket.onmessage = (message) => {
-        if (socketRef.current !== socket || !mountedRef.current || typeof message.data !== "string") return;
+        if (socketRef.current !== socket || !mountedRef.current) return;
+        const raw = typeof message.data === "string"
+          ? message.data
+          : message.data instanceof ArrayBuffer
+            ? new TextDecoder().decode(message.data)
+            : null;
+        if (raw === null) {
+          setError("Gemini Live returned an unsupported message format.");
+          return;
+        }
         let event: GeminiServerMessage;
         try {
-          event = JSON.parse(message.data) as GeminiServerMessage;
+          event = JSON.parse(raw) as GeminiServerMessage;
         } catch {
           setError("Gemini Live returned an unreadable event.");
           return;
