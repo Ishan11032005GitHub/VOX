@@ -337,8 +337,15 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
           source.disconnect();
           if (playbackSourcesRef.current.size === 0 && socketReadyRef.current && mountedRef.current) setState("listening");
         };
-        const playAt = Math.max(audioContext.currentTime, nextPlaybackTimeRef.current);
-        source.start(playAt);
+        if (audioContext.state === "suspended") {
+          void audioContext.resume().catch(error => console.error("[VOX] resume failed", error));
+        }
+        const playAt = Math.max(audioContext.currentTime + (playbackSourcesRef.current.size === 0 ? 0.12 : 0), nextPlaybackTimeRef.current);
+        try { source.start(playAt); } catch (error) {
+          source.disconnect();
+          console.error("[VOX] playback scheduling failed", error);
+          return;
+        }
         nextPlaybackTimeRef.current = playAt + buffer.duration;
         playbackSourcesRef.current.add(source);
       };
@@ -422,7 +429,7 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
           appendTranscript("assistant", content.outputTranscription.text);
           if (!ignoreOutputRef.current) setState("speaking");
         }
-        for (const part of content.modelTurn?.parts ?? []) {
+        for (const part of (content.interrupted ? [] : content.modelTurn?.parts ?? [])) {
           if (part.inlineData?.data) {
             if (!ignoreOutputRef.current) setState("speaking");
             playAudio(part.inlineData.data);
