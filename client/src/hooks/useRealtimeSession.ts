@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { AgentState, Diagnostics, TranscriptEntry } from "../types";
 import { detectResponseModeCommand } from "../responseMode.mjs";
 import type { ResponseMode } from "../responseMode.mjs";
+import { cleanUserName, createAmbience, MicNoiseGate } from "../audioFx";
+import type { Ambience } from "../audioFx";
 
 type SessionSetup = {
   model: string;
@@ -41,7 +43,9 @@ type SessionResult = {
   level: number;
   diagnostics: Diagnostics;
   startedAt: number | null;
-  start: () => Promise<void>;
+  start: (userName?: string) => Promise<void>;
+  ambienceOn: boolean;
+  toggleAmbience: () => void;
   end: () => void;
   toggleMute: () => void;
   toggleResponseMode: () => void;
@@ -56,6 +60,8 @@ const emptyDiagnostics: Diagnostics = { connection: "Offline", startedAt: null }
 const makeId = () => globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
 const INPUT_RATE = 16_000;
 const OUTPUT_RATE = 24_000;
+const IDLE_NUDGE_MS = 14_000;
+const MAX_IDLE_NUDGES = 2;
 
 function resampleToPcm16(input: Float32Array, inputRate: number): Int16Array {
   const outputLength = Math.floor(input.length * INPUT_RATE / inputRate);
@@ -124,6 +130,18 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
   const transcriptRef = useRef<TranscriptEntry[]>([]);
   const mountedRef = useRef(false);
   const sessionIdRef = useRef(0);
+  const ambienceRef = useRef<Ambience | null>(null);
+  const [ambienceOn, setAmbienceOn] = useState(true);
+  const ambienceOnRef = useRef(true);
+  const gateRef = useRef(new MicNoiseGate());
+  const userNameRef = useRef("");
+  const lastActivityRef = useRef(Date.now());
+  const idleNudgesRef = useRef(0);
+  const idleTimerRef = useRef<number | null>(null);
+  const stateRef = useRef<AgentState>("disconnected");
+  const mutedRef = useRef(false);
+  stateRef.current = state;
+  mutedRef.current = muted;
   runBrowserToolRef.current = runBrowserTool;
 
   const addTranscript = useCallback((entry: TranscriptEntry) => {
@@ -159,6 +177,7 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
       source.disconnect();
     }
     playbackSourcesRef.current.clear();
+    ambienceRef.current?.setSpeaking(false);
     nextPlaybackTimeRef.current = audioContextRef.current?.currentTime ?? 0;
   }, []);
 
@@ -166,6 +185,7 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
     responseModeRef.current = mode;
     if (mountedRef.current) setResponseMode(mode);
     if (mode === "text") stopPlayback();
+    ambienceRef.current?.setEnabled(mode === "voice" && ambienceOnRef.current);
   }, [stopPlayback]);
 
   const cleanup = useCallback(() => {
@@ -178,6 +198,13 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
       window.clearTimeout(connectionTimerRef.current);
       connectionTimerRef.current = null;
     }
+    if (idleTimerRef.current !== null) {
+      window.clearInterval(idleTimerRef.current);
+      idleTimerRef.current = null;
+    }
+    ambienceRef.current?.stop();
+    ambienceRef.current = null;
+    gateRef.current.reset();
     const socket = socketRef.current;
     socketRef.current = null;
     socketReadyRef.current = false;
@@ -218,8 +245,9 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
     setTranscript([]);
   }, [applyResponseMode, cleanup]);
 
-  const start = useCallback(async () => {
+  const start = useCallback(async (userName?: string) => {
     if (startingRef.current || socketRef.current) return;
+    if (typeof userName === "string") userNameRef.current = cleanUserName(userName);
     const attemptId = ++sessionIdRef.current;
     startingRef.current = true;
     cleanup();
@@ -243,7 +271,8 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
     try {
       if (!navigator.mediaDevices?.getUserMedia) throw new Error("Microphone access requires HTTPS or localhost and a supported browser.");
       const mic = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+        // voiceIsolation is Chrome's stronger ML noise removal; browsers that lack it ignore it.
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1, voiceIsolation: true } as MediaTrackConstraints,
         video: false
       });
       if (!mountedRef.current || attemptId !== sessionIdRef.current) {
@@ -272,6 +301,14 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
       }
 
       const setup = structuredClone(tokenPayload.setup) as SessionSetup;
+      const isRestore = restoreContextRef.current;
+      const userName = userNameRef.current;
+      if (setup.systemInstruction?.parts[0]) {
+        setup.systemInstruction.parts[0].text += userName
+          ? `\nThe user's name is ${userName}. Use it naturally now and then, not in every reply.`
+          : "\nYou don't know the user's name yet. Ask for it early, then use it naturally.";
+        setup.systemInstruction.parts[0].text += `\nCurrent date and time for the user: ${new Date().toString()}.`;
+      }
       if (restoreContextRef.current && setup.systemInstruction?.parts[0]) {
         const context = transcriptRef.current.slice(-12).map((item) => `${item.role === "user" ? "User" : "Assistant"}: ${item.text}`).join("\n");
         if (context) setup.systemInstruction.parts[0].text += `\nThe connection was restored. Use this recent transcript only as continuity context; do not repeat it unless asked.\n${context}`;
@@ -299,10 +336,16 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
       analyser.connect(context.destination);
       analyserRef.current = analyser;
       const levelData = new Uint8Array(analyser.frequencyBinCount);
+      const ambience = createAmbience(context);
+      ambience.setEnabled(ambienceOnRef.current && responseModeRef.current === "voice");
+      ambienceRef.current = ambience;
+      lastActivityRef.current = Date.now();
+      idleNudgesRef.current = 0;
 
       processor.onaudioprocess = (event) => {
         if (!socketReadyRef.current || socket.readyState !== WebSocket.OPEN) return;
-        const samples = resampleToPcm16(event.inputBuffer.getChannelData(0), context.sampleRate);
+        const cleaned = gateRef.current.process(event.inputBuffer.getChannelData(0), context.sampleRate, playbackSourcesRef.current.size > 0);
+        const samples = resampleToPcm16(cleaned, context.sampleRate);
         if (samples.length) {
           socket.send(JSON.stringify({ realtimeInput: { audio: { data: encodeBase64(samples), mimeType: `audio/pcm;rate=${INPUT_RATE}` } } }));
         }
@@ -335,7 +378,11 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
         source.onended = () => {
           playbackSourcesRef.current.delete(source);
           source.disconnect();
-          if (playbackSourcesRef.current.size === 0 && socketReadyRef.current && mountedRef.current) setState("listening");
+          if (playbackSourcesRef.current.size === 0) {
+            ambienceRef.current?.setSpeaking(false);
+            lastActivityRef.current = Date.now();
+            if (socketReadyRef.current && mountedRef.current) setState("listening");
+          }
         };
         if (audioContext.state === "suspended") {
           void audioContext.resume().catch(error => console.error("[VOX] resume failed", error));
@@ -348,6 +395,8 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
         }
         nextPlaybackTimeRef.current = playAt + buffer.duration;
         playbackSourcesRef.current.add(source);
+        ambienceRef.current?.setSpeaking(true);
+        lastActivityRef.current = Date.now();
       };
 
       socket.onopen = () => {
@@ -393,6 +442,29 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
           const now = Date.now();
           setStartedAt(now);
           setDiagnostics({ connection: "Connected", startedAt: now });
+          lastActivityRef.current = now;
+          if (!isRestore) {
+            // Vox speaks first: greet the user and open the conversation.
+            const opener = userName
+              ? `(Call connected. The user ${userName} just picked up. Greet them by name like a friend answering a call, and ask one easy, natural question to get talking. One or two short sentences.)`
+              : "(Call connected. You don't know who this is yet. Say hi, introduce yourself as Vox in a few words, and ask their name. One or two short sentences.)";
+            socket.send(JSON.stringify({ clientContent: { turns: [{ role: "user", parts: [{ text: opener }] }], turnComplete: true } }));
+            setState("thinking");
+          }
+          if (idleTimerRef.current !== null) window.clearInterval(idleTimerRef.current);
+          idleTimerRef.current = window.setInterval(() => {
+            // If the user goes quiet, Vox keeps the conversation alive (at most twice in a row).
+            if (socketRef.current !== socket || !socketReadyRef.current || socket.readyState !== WebSocket.OPEN) return;
+            if (mutedRef.current || stateRef.current !== "listening" || playbackSourcesRef.current.size > 0) return;
+            if (transcriptBuffersRef.current.user || idleNudgesRef.current >= MAX_IDLE_NUDGES) return;
+            if (Date.now() - lastActivityRef.current < IDLE_NUDGE_MS) return;
+            idleNudgesRef.current += 1;
+            lastActivityRef.current = Date.now();
+            const nudge = idleNudgesRef.current === 1
+              ? "(The user has been quiet for a bit. Keep the conversation going naturally in one short line: a related thought, a light follow-up, or a gentle check-in. Don't mention that they were quiet.)"
+              : "(Still quiet. Briefly and warmly say you're around whenever they want to pick it up again. One short sentence.)";
+            socket.send(JSON.stringify({ clientContent: { turns: [{ role: "user", parts: [{ text: nudge }] }], turnComplete: true } }));
+          }, 2_000);
         }
         if (event.toolCall?.functionCalls?.length) {
           setState("thinking");
@@ -419,6 +491,8 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
         const content = event.serverContent;
         if (!content) return;
         if (content.inputTranscription?.text) {
+          lastActivityRef.current = Date.now();
+          idleNudgesRef.current = 0;
           appendTranscript("user", content.inputTranscription.text);
           const currentUserText = transcriptBuffersRef.current.user?.text ?? content.inputTranscription.text;
           const modeCommand = detectResponseModeCommand(currentUserText);
@@ -514,9 +588,17 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
     applyResponseMode(responseModeRef.current === "voice" ? "text" : "voice");
   }, [applyResponseMode]);
 
+  const toggleAmbience = useCallback(() => {
+    const next = !ambienceOnRef.current;
+    ambienceOnRef.current = next;
+    setAmbienceOn(next);
+    ambienceRef.current?.setEnabled(next && responseModeRef.current === "voice");
+  }, []);
+
   const interrupt = useCallback(() => {
     ignoreOutputRef.current = true;
     stopPlayback();
+    ambienceRef.current?.setSpeaking(false);
     setState("listening");
   }, [stopPlayback]);
 
@@ -530,5 +612,5 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
   }, [cleanup]);
   useEffect(() => { startRef.current = start; }, [start]);
 
-  return { state, error, transcript, muted, responseMode, level, diagnostics, startedAt, start, end, toggleMute, toggleResponseMode, interrupt };
+  return { state, error, transcript, muted, responseMode, level, diagnostics, startedAt, start, end, toggleMute, toggleResponseMode, interrupt, ambienceOn, toggleAmbience };
 }

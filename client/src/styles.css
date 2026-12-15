@@ -5,3 +5,25 @@
 
 .eligibility-backdrop{position:fixed;inset:0;z-index:20;display:grid;place-items:center;padding:20px;background:rgba(3,5,12,.82);backdrop-filter:blur(8px)}.eligibility-dialog{width:min(100%,480px);padding:28px;border:1px solid rgba(151,145,255,.25);border-radius:18px;background:linear-gradient(145deg,#171a2a,#10131f);box-shadow:0 25px 90px rgba(0,0,0,.5);text-align:left}.eligibility-dialog h2{margin:10px 0 15px;font-family:Manrope,sans-serif;font-size:22px;letter-spacing:-.7px}.eligibility-dialog p{color:#a7acc0;font-size:12px;line-height:1.7;margin:11px 0}.eligibility-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:22px}.eligibility-actions button{min-height:42px;padding:0 14px;border:1px solid var(--line);border-radius:10px;font-size:11px;font-weight:700}.eligibility-cancel{background:#171a29;color:#a8adc0}.eligibility-confirm{background:linear-gradient(110deg,#8b82ff,#5b83e7 65%,#48aebf);color:#fff;border:0!important}
 @media(max-width:520px){.eligibility-dialog{padding:23px 20px}.eligibility-dialog h2{font-size:20px}.eligibility-actions{flex-direction:column-reverse}.eligibility-actions button{width:100%}}
+
+/* Larger transcript */
+.workspace{grid-template-columns:minmax(0,1.1fr) minmax(360px,1fr);gap:clamp(28px,4.5vw,72px);max-width:1320px;align-items:stretch}
+.conversation-stage{justify-content:center}
+.side-panel{height:calc(100vh - 82px - 55px - 64px);min-height:560px;max-height:none}
+.transcript-panel{min-height:300px}
+.transcript-heading{font-size:11px}
+.transcript-entry{padding:12px 14px 13px}
+.speaker-label{font-size:9px}
+.transcript-entry p{font-size:13.5px;line-height:1.65}
+.transcript-entry.user{margin-left:28px}
+.transcript-entry.assistant{margin-right:28px}
+details.browser-agent-card summary{cursor:pointer;list-style:none}
+details.browser-agent-card summary::-webkit-details-marker{display:none}
+details.browser-agent-card summary span:last-child{display:flex;align-items:center;gap:5px}
+details.browser-agent-card[open] summary svg:last-child{transform:rotate(180deg)}
+details.browser-agent-card[open] summary{margin-bottom:8px}
+.name-input{width:100%;height:46px;margin:4px 0 6px;padding:0 14px;border-radius:11px;border:1px solid rgba(151,145,255,.3);background:#0c0f1a;color:#f4f5fb;font:inherit;font-size:15px;outline:none}
+.name-input:focus{border-color:#8b82ff;box-shadow:0 0 0 3px rgba(139,130,255,.18)}
+.notice-title{margin:20px 0 4px;font-family:Manrope,sans-serif;font-size:14px;color:#cfd2e4}
+@media(max-width:900px){.workspace{grid-template-columns:1fr}.side-panel{height:70vh;min-height:460px}}
+@media(max-width:520px){.side-panel{height:72vh;min-height:420px}.transcript-entry p{font-size:13px}.transcript-entry.user{margin-left:14px}.transcript-entry.assistant{margin-right:14px}}

@@ -31,6 +31,16 @@ Chrome/Edge extension
 
 The browser receives a single-use ephemeral token that can start a Live API WebSocket session. The Express service does not proxy live audio.
 
+## Conversation style
+
+- Vox asks for your name before each conversation, then speaks first: it greets you by name and opens with a question.
+- The persona prompt (`server/src/config.ts`) makes Vox talk like a person on a call: short turns, natural pauses and reactions, no read-out lists, active follow-ups. It still says it is an AI if sincerely asked.
+- If you go quiet for about 14 seconds, Vox keeps the conversation going (at most twice in a row).
+- Google Search grounding is enabled, so news, sports and other recent questions are searched live.
+- Voice: `VOX_VOICE` env var (Gemini prebuilt voice name, default `Puck`).
+- Room ambience: a very quiet filtered room tone plays under Vox and ducks while it speaks. Toggle it with the waves button.
+- Mic cleanup: browser noise suppression plus Chrome voice isolation where available, a high-pass filter, and an adaptive noise gate that also blocks speaker echo while Vox talks (loud speech still interrupts).
+
 ## Voice and text reply modes
 
 Voice replies with live transcripts are the default. Say **“stop speaking,” “text only,”** or **“reply in text”** to mute local playback while continuing to show the assistant transcript. Say **“speak again,” “voice mode,”** or **“back to default”** to restore voice. The speaker button also toggles modes. Text-only mode mutes playback; Gemini still generates audio for the current Live session.

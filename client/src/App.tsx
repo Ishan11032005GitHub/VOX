@@ -1,11 +1,15 @@
 import { useEffect, useState } from "react";
-import { Activity, AudioLines, AudioWaveform, ChevronDown, CircleHelp, Globe, Mic, MicOff, PhoneOff, Radio, RefreshCw, ShieldCheck, Sparkles, Volume2, VolumeX, X } from "lucide-react";
+import { Activity, AudioLines, AudioWaveform, ChevronDown, CircleHelp, Globe, Mic, MicOff, PhoneOff, Radio, RefreshCw, ShieldCheck, Sparkles, Volume2, VolumeX, Waves, X } from "lucide-react";
 import { AudioOrb } from "./components/AudioOrb";
 import { Transcript } from "./components/Transcript";
 import { useBrowserAgent } from "./hooks/useBrowserAgent";
 import { useRealtimeSession } from "./hooks/useRealtimeSession";
 import type { AgentState } from "./types";
 import "./browserAgent.css";
+import { cleanUserName } from "./audioFx";
+
+const NAME_KEY = "vox.userName";
+const readSavedName = () => { try { return localStorage.getItem(NAME_KEY) ?? ""; } catch { return ""; } };
 
 const labels: Record<AgentState, string> = {
   disconnected: "Ready when you are", connecting: "Connecting securely…", listening: "I'm listening", thinking: "Thinking…", speaking: "Speaking", error: "Connection issue"
@@ -18,6 +22,7 @@ export default function App() {
   const [showDiagnostics, setShowDiagnostics] = useState(false);
   const [showEligibility, setShowEligibility] = useState(false);
   const [eligibilityConfirmed, setEligibilityConfirmed] = useState(false);
+  const [nameDraft, setNameDraft] = useState(readSavedName);
   const [elapsed, setElapsed] = useState("00:00");
   useEffect(() => {
     if (!session.startedAt) { setElapsed("00:00"); return; }
@@ -28,14 +33,17 @@ export default function App() {
     if (session.state === "disconnected" || session.state === "error") browser.cancelPending();
   }, [session.state, browser.cancelPending]);
   const active = session.state !== "disconnected" && session.state !== "error";
+  // Every new conversation starts by asking for the user's name; a retry after an error reuses it.
   const requestStart = () => {
-    if (!eligibilityConfirmed) { setShowEligibility(true); return; }
-    void session.start();
+    if (session.state === "error" && eligibilityConfirmed) { void session.start(); return; }
+    setShowEligibility(true);
   };
   const confirmEligibility = () => {
+    const name = cleanUserName(nameDraft);
+    try { if (name) localStorage.setItem(NAME_KEY, name); else localStorage.removeItem(NAME_KEY); } catch { /* storage unavailable */ }
     setEligibilityConfirmed(true);
     setShowEligibility(false);
-    void session.start();
+    void session.start(name);
   };
   const stateIcon = session.state === "speaking" && session.responseMode === "text" ? <AudioLines size={14}/> : session.state === "speaking" ? <Volume2 size={14}/> : session.state === "thinking" ? <Sparkles size={14}/> : session.state === "listening" ? <AudioWaveform size={14}/> : <Radio size={14}/>;
   const stateLabel = session.state === "speaking" && session.responseMode === "text" ? "Writing response…" : labels[session.state];
@@ -56,6 +64,7 @@ export default function App() {
           {!active ? <button className="start-button" onClick={requestStart} disabled={session.state === "connecting"}><span className="start-icon"><Mic size={18}/></span><span>{session.state === "connecting" ? "Connecting" : session.state === "error" ? "Try again" : "Start a conversation"}</span><span className="button-arrow">↗</span></button> : <>
             <button className={`control-button ${session.muted ? "is-muted" : ""}`} onClick={session.toggleMute} title={session.muted ? "Unmute microphone" : "Mute microphone"}>{session.muted ? <MicOff size={18}/> : <Mic size={18}/>}</button>
             <button className={`control-button ${session.responseMode === "text" ? "is-muted" : ""}`} onClick={session.toggleResponseMode} title={session.responseMode === "text" ? "Enable spoken replies" : "Switch to text-only replies; Gemini audio playback will be muted"} aria-label={session.responseMode === "text" ? "Enable spoken replies" : "Switch to text-only replies"}>{session.responseMode === "text" ? <VolumeX size={18}/> : <Volume2 size={18}/>}</button>
+            <button className={`control-button ${session.ambienceOn ? "" : "is-muted"}`} onClick={session.toggleAmbience} title={session.ambienceOn ? "Turn off room ambience" : "Turn on room ambience"} aria-label={session.ambienceOn ? "Turn off room ambience" : "Turn on room ambience"} aria-pressed={session.ambienceOn}><Waves size={18}/></button>
             {session.state === "speaking" && session.responseMode === "voice" && <button className="interrupt-button" onClick={session.interrupt}><VolumeX size={16}/> Stop audio</button>}
             <button className="end-button" onClick={session.end}><PhoneOff size={17}/> End conversation</button>
           </>}
@@ -67,15 +76,15 @@ export default function App() {
         <div className="panel-heading"><div><span className="eyebrow">YOUR SPACE</span><h2>Conversation</h2></div><button className={`transcript-toggle ${showTranscript ? "selected" : ""}`} onClick={() => setShowTranscript((v) => !v)} title="Toggle transcript"><AudioLines size={16}/></button></div>
         <Transcript entries={session.transcript} visible={showTranscript}/>
         {!showTranscript && <div className="transcript-hidden"><MessageSquareFallback/><p>Transcript hidden</p><button onClick={() => setShowTranscript(true)}>Show transcript</button></div>}
-        <section className={`browser-agent-card ${browser.enabled ? "browser-agent-on" : ""}`} aria-label="Browser agent">
-          <div className="browser-agent-heading"><span><Globe size={14}/> Browser agent</span><span>{browser.enabled ? "Enabled" : "Off"}</span></div>
+        <details className={`browser-agent-card ${browser.enabled ? "browser-agent-on" : ""}`} aria-label="Browser agent">
+          <summary className="browser-agent-heading"><span><Globe size={14}/> Browser agent</span><span>{browser.enabled ? "Enabled" : "Off"} <ChevronDown size={12}/></span></summary>
           <p>{browser.status.connected ? `Authorized tab: ${browser.status.title || browser.status.origin}` : browser.status.message}</p>
           <div className="browser-agent-actions">
             <button onClick={browser.toggleEnabled} aria-pressed={browser.enabled}>{browser.enabled ? "Disable browser tools" : "Enable browser tools"}</button>
             <button className="browser-refresh" onClick={() => void browser.refresh()} title="Refresh extension status" aria-label="Refresh extension status"><RefreshCw size={13}/></button>
           </div>
           <small>Install the VOX Browser Bridge from the repository’s browser-extension folder. Select a page and grant its site permission in the extension popup.</small>
-        </section>
+        </details>
         <div className="panel-footer"><div className="privacy-note"><CircleHelp size={15}/><span>Audio and transcripts go to Google Gemini. Page text is shared only after you ask and confirm. Free-tier content may be reviewed and used to improve Google's services.</span></div><button className="diagnostics-toggle" onClick={() => setShowDiagnostics((v) => !v)}>Session diagnostics <ChevronDown size={14} className={showDiagnostics ? "rotated" : ""}/></button>
           {showDiagnostics && <div className="diagnostics-grid"><div><span>Connection</span><strong>{session.diagnostics.connection}</strong></div><div><span>Session</span><strong>{session.startedAt ? "Active" : "Inactive"}</strong></div></div>}
         </div>
@@ -84,15 +93,21 @@ export default function App() {
     <footer className="footer"><span>VOX <span className="brand-period">●</span> REAL-TIME AI</span><span>Powered by Gemini Live</span><span>Not a human · Just here to help</span></footer>
     {showEligibility && <div className="eligibility-backdrop">
       <section className="eligibility-dialog" role="dialog" aria-modal="true" aria-labelledby="eligibility-title">
-        <span className="eyebrow">BEFORE YOU CONTINUE</span>
-        <h2 id="eligibility-title">Gemini Live data notice</h2>
+        <form onSubmit={(event) => { event.preventDefault(); confirmEligibility(); }}>
+        <span className="eyebrow">BEFORE WE START</span>
+        <h2 id="eligibility-title">What should Vox call you?</h2>
+        <input className="name-input" autoFocus value={nameDraft} onChange={(event) => setNameDraft(event.target.value)} placeholder="Your name" maxLength={40} autoComplete="given-name" aria-label="Your name"/>
+        {!eligibilityConfirmed && <>
+        <h3 className="notice-title">Gemini Live data notice</h3>
         <p>To use the free Gemini API, confirm that you are 18 or older and outside the EEA, Switzerland, and the UK.</p>
         <p>Google may use your audio, prompts, transcripts, and responses to improve its services, and human reviewers may process them. Browser page text is sent only after you ask VOX to inspect it and confirm the share. Do not share sensitive, confidential, or personal information.</p>
         <p>Free usage has quotas and availability limits. Continuing means you accept this processing for the conversation.</p>
+        </>}
         <div className="eligibility-actions">
-          <button className="eligibility-cancel" onClick={() => setShowEligibility(false)}>Cancel</button>
-          <button className="eligibility-confirm" onClick={confirmEligibility}>I confirm and continue</button>
+          <button type="button" className="eligibility-cancel" onClick={() => setShowEligibility(false)}>Cancel</button>
+          <button type="submit" className="eligibility-confirm">{eligibilityConfirmed ? "Start talking" : "I confirm and start"}</button>
         </div>
+        </form>
       </section>
     </div>}
     {browser.pendingConfirmation && <div className="browser-confirm-backdrop">
