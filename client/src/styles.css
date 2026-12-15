@@ -99,3 +99,4 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--violet);outline
 .news-toggle.on{color:#d8d5ff;border-color:rgba(139,130,255,.4);background:rgba(139,130,255,.1)}
 .news-toggle.on .switch{background:var(--violet)}.news-toggle.on .switch::after{transform:translateX(12px);background:#fff}
 @media (max-width:480px){.news-label{display:none}.news-toggle{padding:0 7px}}
+.sheet-grid .wide{grid-column:1/-1;flex-direction:row;align-items:center;gap:10px}.sheet-grid .wide strong{margin-right:auto}.link{border:0;background:none;color:var(--violet);font-size:12px;font-weight:600;padding:0}

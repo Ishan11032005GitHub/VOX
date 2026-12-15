@@ -21,8 +21,10 @@ test("session enables live input and output transcription", () => {
 });
 
 test("voice instructions disclose AI identity and support code-switching", () => {
-  assert.match(INSTRUCTIONS, /AI voice assistant/i);
+  assert.match(INSTRUCTIONS, /personal AI assistant/i);
   assert.match(INSTRUCTIONS, /Hindi and Hinglish/i);
+  assert.match(INSTRUCTIONS, /set_reply_language/);
+  assert.match(INSTRUCTIONS, /ask for it out loud/);
   assert.deepEqual(SESSION_CONFIG.systemInstruction, { parts: [{ text: INSTRUCTIONS }] });
 });
 
@@ -35,7 +37,12 @@ test("browser tools are bounded and require confirmation for form submission", (
     "browser_navigate",
     "browser_fill_field",
     "browser_submit_form",
-    "get_latest_news"
+    "get_latest_news",
+    "get_weather",
+    "set_timer",
+    "cancel_timers",
+    "remember_user_name",
+    "set_reply_language"
   ]);
   assert.ok(declarations.every((tool) => tool.behavior === "BLOCKING"));
   assert.match(declarations.find(({ name }) => name === "browser_submit_form").description, /explicit confirmation/i);

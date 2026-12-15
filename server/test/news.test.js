@@ -14,3 +14,10 @@ test("news parameters are validated", () => {
   assert.deepEqual(cleanNewsParams({ query: " BCCI ", language: "HI", country: "us" }), { query: "BCCI", language: "hi", country: "US" });
   assert.deepEqual(cleanNewsParams({ language: "english", country: "../x" }), { query: "", language: "en", country: "IN" });
 });
+
+import { cleanPlace, describeWeatherCode } from "../dist/weather.js";
+test("weather helpers clean input and describe codes", () => {
+  assert.equal(cleanPlace(" Pune<script> "), "Pune script");
+  assert.equal(describeWeatherCode(95), "thunderstorm");
+  assert.equal(describeWeatherCode(1234), "unknown conditions");
+});

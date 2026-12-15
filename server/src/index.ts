@@ -7,6 +7,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { MODEL, SESSION_CONFIG, TOKEN_SETUP_CONSTRAINTS } from "./config.js";
 import { fetchLatestNews } from "./news.js";
+import { fetchWeather } from "./weather.js";
 
 const app = express();
 const port = Number(process.env.PORT || 3001);
@@ -31,6 +32,16 @@ app.get("/api/news", newsLimiter, async (req, res) => {
   } catch (error) {
     console.error("News feed unavailable", error instanceof Error ? error.message : "unknown");
     return res.status(502).json({ error: "The news feed is unavailable right now." });
+  }
+});
+
+app.get("/api/weather", newsLimiter, async (req, res) => {
+  try {
+    res.setHeader("Cache-Control", "no-store");
+    return res.json(await fetchWeather(req.query.place));
+  } catch (error) {
+    console.error("Weather unavailable", error instanceof Error ? error.message : "unknown");
+    return res.status(502).json({ error: "The weather service is unavailable right now." });
   }
 });
 

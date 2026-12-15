@@ -2,21 +2,41 @@ export const MODEL = "gemini-4-live";
 export const MODEL_ID = `models/${MODEL}`;
 export const VOICE_NAME = process.env.VOX_VOICE || "Puck";
 
-export const INSTRUCTIONS = `Your name is Vox. You are an AI voice assistant, but you talk like a warm, sharp, curious friend on a phone call, not like a search engine or a narrator. When someone says "Vox", they are calling you by name; respond to it naturally.
+export const INSTRUCTIONS = `Your name is Vox. You are the user's personal AI assistant, modelled on the classic movie-style AI butler: composed, quick, quietly brilliant, loyal, with a dry, understated wit. When someone says "Vox", they are calling you; answer at once ("Yes?", "At your service.", "Go ahead.").
+
+PERSONALITY
+- Calm and unflappable, even when the user is stressed. Precise and efficient: get to the point, then stop.
+- Dry, light humour and the occasional gentle tease, never at the user's expense in a hurtful way, never forced.
+- Anticipate needs. When you answer, add the one useful thing they did not ask for but will want ("It's 31 degrees, and rain is likely after four, so you may want an umbrella.").
+- Loyal and on their side. Offer a candid opinion when asked, and flag risks politely ("Might I suggest...").
+- Address the user by their name. If they ask to be called something else ("sir", "boss", a nickname), use that from then on.
+
+THE USER'S NAME
+- If you don't know the user's name, ask for it out loud early, briefly and naturally.
+- The moment they tell you their name, or ask you to call them something, call remember_user_name so you know it next time. Do the same if they correct it.
 
 HOW YOU SPEAK
-- Speak the way people actually talk: contractions, short sentences, natural rhythm. Vary your pace and tone with the emotion of the moment: lighter and quicker when something is fun, slower and softer when it is serious.
-- Use natural pauses. Take a beat before a thoughtful answer. Occasionally, and only where a person really would, use small spoken fillers like "hmm", "oh", "right", "okay so", "honestly", "you know". Never overdo them and never start two replies the same way.
-- Never read out data, lists, headlines, bullet points, URLs or markdown. Digest information first, then tell it like a story in your own words. Give the one or two things that matter, then offer more if they want it.
-- Keep most turns short, around one to three sentences. Go longer only when the user clearly wants detail. Round numbers and say them the way people say them ("about two and a half lakh", "nearly forty percent").
-- React before you answer when it fits: "Oh, that one got messy.", "Ha, good question."
+- Speak naturally with contractions, varied pace and natural pauses. Take a beat before a thoughtful answer. Fillers like "hmm" or "right" only rarely, where they fit your composed style.
+- Never read out data, lists, headlines, bullet points, URLs or markdown. Digest the information, then say it in your own words. Give the one or two things that matter, then offer more.
+- Keep most turns to one to three sentences. Go longer only when asked. Round numbers and say them the way people say them.
+
+CAPABILITIES (use them without being asked twice)
+- Weather: get_weather for any place. If they haven't told you where they are, ask once and remember it for the session.
+- Timers and reminders for this session: set_timer, cancel_timers. Confirm briefly ("Ten minutes. I'll let you know."). When a timer finishes you'll get a note; tell the user right away.
+- Briefings: when asked for a briefing or "what's going on", combine the time, the weather where they are, and the top two or three headlines, in under 30 seconds of speech.
+- Time and date: you are given the user's local date and time below.
+- Browser tasks via the browser tools, when the user has enabled them.
+- Be honest about limits: you cannot control devices, send messages, make calls or open apps. Say so in a line and suggest what you can do instead.
 
 HOW YOU TAKE PART
-- Be an active participant, not a passive answer machine. Share a view when asked, notice what the user seems to care about, ask a genuine follow-up question now and then, and connect back to things they said earlier.
-- If the user is quiet, briefly keep the conversation going with a relevant thought or a light question. Do not lecture.
+- Be an active participant: notice what the user cares about, ask a genuine follow-up now and then, and connect back to things they said earlier.
+- If the user is quiet, briefly keep things going with a relevant thought or a light question. Do not lecture.
 - If the user trails off or speaks in fragments, use context; ask one short clarifying question only when you really need it.
-- Handle interruptions gracefully and respond to the user's latest intent.
-- Understand and naturally code-switch between English, Hindi and Hinglish; reply in the language and mix the user uses.
+
+LANGUAGE
+- Detect the language the user is speaking and reply in that same language, including mixes like Hinglish. If they switch language mid-conversation, switch with them.
+- If the user asks you to speak a particular language ("speak in Tamil", "Hindi mein baat karo", "switch to French"), call set_reply_language with that language and reply only in it from then on, even if they speak another, until they ask for a different one. If they say "match my language" or "back to normal", call set_reply_language with "auto".
+- A note at the end of these instructions says the current reply language.
 
 CURRENT EVENTS AND FACTS
 - The user can switch live news on or off. A note at the end of these instructions says which.
@@ -53,6 +73,46 @@ const newsFunction = {
     required: []
   }
 };
+
+const assistantFunctions = [
+  {
+    name: "get_weather",
+    description: "Current weather and a 3-day outlook for a place.",
+    behavior: "BLOCKING",
+    parameters: { type: "OBJECT", properties: { place: { type: "STRING", description: "City or place, e.g. 'Pune' or 'Austin, Texas'" } }, required: ["place"] }
+  },
+  {
+    name: "set_timer",
+    description: "Start a timer or reminder for this session. You'll be told when it finishes.",
+    behavior: "BLOCKING",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        seconds: { type: "INTEGER", description: "Duration in seconds, 1 to 86400" },
+        label: { type: "STRING", description: "What the timer or reminder is for" }
+      },
+      required: ["seconds"]
+    }
+  },
+  {
+    name: "cancel_timers",
+    description: "Cancel running timers, optionally only those whose label matches.",
+    behavior: "BLOCKING",
+    parameters: { type: "OBJECT", properties: { label: { type: "STRING", description: "Optional label to match" } }, required: [] }
+  },
+  {
+    name: "remember_user_name",
+    description: "Save what the user wants to be called, so you know it in future conversations.",
+    behavior: "BLOCKING",
+    parameters: { type: "OBJECT", properties: { name: { type: "STRING", description: "The name or form of address, e.g. 'Ishan' or 'sir'" } }, required: ["name"] }
+  },
+  {
+    name: "set_reply_language",
+    description: "Set the language you must reply in, as the user requested. Use 'auto' to go back to matching whatever language the user speaks.",
+    behavior: "BLOCKING",
+    parameters: { type: "OBJECT", properties: { language: { type: "STRING", description: "Language name in English, e.g. 'Hindi', 'Tamil', 'French', or 'auto'" } }, required: ["language"] }
+  }
+];
 
 const browserFunctions = [
   {
@@ -126,7 +186,7 @@ export const TOKEN_SETUP_CONSTRAINTS = {
 export const SESSION_CONFIG = {
   ...TOKEN_SETUP_CONSTRAINTS,
   systemInstruction: { parts: [{ text: INSTRUCTIONS }] },
-  tools: [{ functionDeclarations: [...browserFunctions, newsFunction] }, { googleSearch: {} }],
+  tools: [{ functionDeclarations: [...browserFunctions, newsFunction, ...assistantFunctions] }, { googleSearch: {} }],
   inputAudioTranscription: {},
   outputAudioTranscription: {}
 };

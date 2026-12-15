@@ -5,11 +5,10 @@ import { Transcript } from "./components/Transcript";
 import { useBrowserAgent } from "./hooks/useBrowserAgent";
 import { useRealtimeSession } from "./hooks/useRealtimeSession";
 import type { AgentState } from "./types";
-import { cleanUserName } from "./audioFx";
 import "./browserAgent.css";
 
-const NAME_KEY = "vox.userName";
-const readSavedName = () => { try { return localStorage.getItem(NAME_KEY) ?? ""; } catch { return ""; } };
+const CONSENT_KEY = "vox.consent";
+const readConsent = () => { try { return localStorage.getItem(CONSENT_KEY) === "yes"; } catch { return false; } };
 
 const labels: Record<AgentState, string> = {
   disconnected: "Ready when you are", connecting: "Connecting…", listening: "Listening", thinking: "Thinking…", speaking: "Speaking", error: "Connection issue"
@@ -20,8 +19,7 @@ export default function App() {
   const session = useRealtimeSession({ runBrowserTool: browser.runTool });
   const [showSettings, setShowSettings] = useState(false);
   const [showStart, setShowStart] = useState(false);
-  const [eligibilityConfirmed, setEligibilityConfirmed] = useState(false);
-  const [nameDraft, setNameDraft] = useState(readSavedName);
+  const [eligibilityConfirmed, setEligibilityConfirmed] = useState(readConsent);
   const [elapsed, setElapsed] = useState("00:00");
 
   useEffect(() => {
@@ -35,17 +33,16 @@ export default function App() {
 
   const active = session.state !== "disconnected" && session.state !== "error";
   const textMode = session.responseMode === "text";
-  // Every new conversation starts by asking for the user's name; a retry after an error reuses it.
+  // The data notice is shown once. Vox learns the user's name by asking out loud.
   const requestStart = () => {
-    if (session.state === "error" && eligibilityConfirmed) { void session.start(); return; }
+    if (eligibilityConfirmed) { void session.start(); return; }
     setShowStart(true);
   };
   const confirmStart = () => {
-    const name = cleanUserName(nameDraft);
-    try { if (name) localStorage.setItem(NAME_KEY, name); else localStorage.removeItem(NAME_KEY); } catch { /* storage unavailable */ }
+    try { localStorage.setItem(CONSENT_KEY, "yes"); } catch { /* storage unavailable */ }
     setEligibilityConfirmed(true);
     setShowStart(false);
-    void session.start(name);
+    void session.start();
   };
   const stateLabel = session.state === "speaking" && textMode ? "Writing…" : labels[session.state];
   const hint = session.state === "disconnected" ? "Talk naturally. Interrupt anytime."
@@ -105,6 +102,8 @@ export default function App() {
           <div><span>Connection</span><strong>{session.diagnostics.connection}</strong></div>
           <div><span>Replies</span><strong>{textMode ? "Text" : "Voice"}</strong></div>
           <div><span>Live news</span><strong>{session.liveNews ? "On" : "Off"}</strong></div>
+          <div><span>Language</span><strong>{session.replyLanguage === "auto" ? "Auto-detect" : session.replyLanguage}</strong></div>
+          <div className="wide"><span>Vox calls you</span><strong>{session.userName || "Will ask you"}</strong>{session.userName && <button className="link" onClick={session.forgetName}>Forget</button>}</div>
         </div>
         <p className="fine">Vox is an AI. Audio and transcripts go to Google Gemini; free-tier content may be reviewed and used to improve Google's services. Page text is shared only after you ask and confirm.</p>
       </section>
@@ -112,12 +111,11 @@ export default function App() {
 
     {showStart && <div className="sheet-backdrop center">
       <form className="sheet start-sheet" role="dialog" aria-modal="true" aria-labelledby="start-title" onSubmit={(event) => { event.preventDefault(); confirmStart(); }}>
-        <h2 id="start-title">What should Vox call you?</h2>
-        <input className="name-input" autoFocus value={nameDraft} onChange={(event) => setNameDraft(event.target.value)} placeholder="Your name" maxLength={40} autoComplete="given-name" aria-label="Your name"/>
-        {!eligibilityConfirmed && <p className="fine">By starting, you confirm you're 18+ and outside the EEA, Switzerland and the UK. Google may use your audio, transcripts and responses to improve its services, and human reviewers may see them. Don't share sensitive information.</p>}
+        <h2 id="start-title">Before we start</h2>
+        <p className="fine">By starting, you confirm you're 18+ and outside the EEA, Switzerland and the UK. Google may use your audio, transcripts and responses to improve its services, and human reviewers may see them. Don't share sensitive information.</p>
         <div className="row">
           <button type="button" className="ghost" onClick={() => setShowStart(false)}>Cancel</button>
-          <button type="submit" className="start">{eligibilityConfirmed ? "Start talking" : "Agree and start"}</button>
+          <button type="submit" className="start" autoFocus>Agree and start</button>
         </div>
       </form>
     </div>}

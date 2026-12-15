@@ -47,6 +47,9 @@ type SessionResult = {
   start: (userName?: string) => Promise<void>;
   ambienceOn: boolean;
   liveNews: boolean;
+  userName: string;
+  forgetName: () => void;
+  replyLanguage: string;
   setLiveNews: (on: boolean) => void;
   toggleAmbience: () => void;
   end: () => void;
@@ -67,6 +70,41 @@ const IDLE_NUDGE_MS = 14_000;
 const MAX_IDLE_NUDGES = 2;
 const NEWS_KEY = "vox.liveNews";
 const readLiveNews = () => { try { return localStorage.getItem(NEWS_KEY) !== "off"; } catch { return true; } };
+
+const NAME_KEY = "vox.userName";
+const LANGUAGE_KEY = "vox.language";
+const readStored = (key: string, fallback: string) => { try { return localStorage.getItem(key) ?? fallback; } catch { return fallback; } };
+const store = (key: string, value: string | null) => { try { if (value === null) localStorage.removeItem(key); else localStorage.setItem(key, value); } catch { /* storage unavailable */ } };
+const argsOf = (args: unknown) => (args && typeof args === "object" ? args : {}) as Record<string, unknown>;
+
+function cleanLanguage(value: unknown): string {
+  const text = typeof value === "string" ? value.replace(/[^\p{L}\s()-]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 30) : "";
+  return !text || /^(auto|automatic|default|normal|match)/i.test(text) ? "auto" : text;
+}
+
+function playChime(context: AudioContext | null) {
+  if (!context) return;
+  const now = context.currentTime;
+  [880, 1320].forEach((frequency, i) => {
+    const osc = context.createOscillator();
+    const gain = context.createGain();
+    osc.frequency.value = frequency;
+    gain.gain.setValueAtTime(0, now + i * 0.18);
+    gain.gain.linearRampToValueAtTime(0.12, now + i * 0.18 + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + i * 0.18 + 0.5);
+    osc.connect(gain).connect(context.destination);
+    osc.start(now + i * 0.18); osc.stop(now + i * 0.18 + 0.55);
+  });
+}
+
+async function fetchWeather(args: unknown) {
+  const place = argsOf(args).place;
+  if (typeof place !== "string" || !place.trim()) return { error: "Ask the user which place they mean." };
+  const response = await fetch(`/api/weather?place=${encodeURIComponent(place.trim())}`, { signal: AbortSignal.timeout(12_000) });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) return { error: typeof payload.error === "string" ? payload.error : "The weather service is unavailable." };
+  return payload;
+}
 
 async function fetchNews(args: unknown) {
   const input = (args && typeof args === "object" ? args : {}) as Record<string, unknown>;
@@ -151,7 +189,11 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
   const [ambienceOn, setAmbienceOn] = useState(true);
   const ambienceOnRef = useRef(true);
   const gateRef = useRef(new MicNoiseGate());
-  const userNameRef = useRef("");
+  const userNameRef = useRef(cleanUserName(readStored(NAME_KEY, "")));
+  const [userName, setUserName] = useState(userNameRef.current);
+  const languageRef = useRef(cleanLanguage(readStored(LANGUAGE_KEY, "auto")));
+  const [replyLanguage, setReplyLanguage] = useState(languageRef.current);
+  const timersRef = useRef(new Map<number, { label: string; endsAt: number }>());
   const lastActivityRef = useRef(Date.now());
   const idleNudgesRef = useRef(0);
   const idleTimerRef = useRef<number | null>(null);
@@ -256,6 +298,8 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
 
   const end = useCallback(() => {
     sessionIdRef.current += 1;
+    for (const id of timersRef.current.keys()) window.clearTimeout(id);
+    timersRef.current.clear();
     cleanup();
     startingRef.current = false;
     retryCountRef.current = 0;
@@ -272,6 +316,53 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
     setDiagnostics(emptyDiagnostics);
     setTranscript([]);
   }, [applyResponseMode, cleanup]);
+
+  const fireTimer = useCallback((id: number) => {
+    const timer = timersRef.current.get(id);
+    if (!timer) return;
+    timersRef.current.delete(id);
+    playChime(audioContextRef.current);
+    const socket = socketRef.current;
+    if (socket && socketReadyRef.current && socket.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify({ clientContent: { turns: [{ role: "user", parts: [{ text: `(Timer finished: "${timer.label}". Tell the user right now, in one short line.)` }] }], turnComplete: true } }));
+    }
+  }, []);
+
+  // Local assistant tools. Returns undefined for tools handled elsewhere (browser tools).
+  const assistantTool = (name: string, args: unknown): unknown => {
+    const input = argsOf(args);
+    if (name === "set_timer") {
+      const seconds = Math.round(Number(input.seconds));
+      if (!Number.isFinite(seconds) || seconds < 1 || seconds > 86_400) return { error: "Timers must be between 1 second and 24 hours." };
+      if (timersRef.current.size >= 10) return { error: "Ten timers are already running." };
+      const label = typeof input.label === "string" && input.label.trim() ? input.label.trim().slice(0, 60) : `${seconds} second timer`;
+      const id = window.setTimeout(() => fireTimer(id), seconds * 1000);
+      timersRef.current.set(id, { label, endsAt: Date.now() + seconds * 1000 });
+      return { ok: true, label, seconds };
+    }
+    if (name === "cancel_timers") {
+      const match = typeof input.label === "string" ? input.label.toLowerCase() : "";
+      const cancelled: string[] = [];
+      for (const [id, timer] of timersRef.current) {
+        if (!match || timer.label.toLowerCase().includes(match)) { window.clearTimeout(id); timersRef.current.delete(id); cancelled.push(timer.label); }
+      }
+      return { ok: true, cancelled };
+    }
+    if (name === "remember_user_name") {
+      const clean = cleanUserName(typeof input.name === "string" ? input.name : "");
+      if (!clean) return { error: "That name could not be saved." };
+      userNameRef.current = clean; setUserName(clean); store(NAME_KEY, clean);
+      return { ok: true, name: clean };
+    }
+    if (name === "set_reply_language") {
+      const language = cleanLanguage(input.language);
+      languageRef.current = language; setReplyLanguage(language); store(LANGUAGE_KEY, language === "auto" ? null : language);
+      return { ok: true, language };
+    }
+    return undefined;
+  };
+  const assistantToolRef = useRef(assistantTool);
+  assistantToolRef.current = assistantTool;
 
   const start = useCallback(async (userName?: string) => {
     if (startingRef.current || socketRef.current) return;
@@ -333,8 +424,13 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
       const userName = userNameRef.current;
       if (setup.systemInstruction?.parts[0]) {
         setup.systemInstruction.parts[0].text += userName
-          ? `\nThe user's name is ${userName}. Use it naturally now and then, not in every reply.`
-          : "\nYou don't know the user's name yet. Ask for it early, then use it naturally.";
+          ? `\nTHE USER: they want to be called "${userName}". Use it naturally, not in every reply.`
+          : "\nTHE USER: you don't know their name yet. Ask for it out loud early, then call remember_user_name.";
+        setup.systemInstruction.parts[0].text += languageRef.current === "auto"
+          ? "\nREPLY LANGUAGE: auto. Reply in whatever language the user is speaking."
+          : `\nREPLY LANGUAGE: ${languageRef.current}, as the user requested. Reply only in ${languageRef.current} until they ask for another language.`;
+        const timers = [...timersRef.current.values()].map((t) => `${t.label} (${Math.max(0, Math.round((t.endsAt - Date.now()) / 1000))}s left)`);
+        if (timers.length) setup.systemInstruction.parts[0].text += `\nRunning timers: ${timers.join("; ")}.`;
         setup.systemInstruction.parts[0].text += `\nCurrent date and time for the user: ${new Date().toString()}.`;
         setup.systemInstruction.parts[0].text += liveNewsRef.current
           ? "\nLIVE NEWS: ON. Use get_latest_news and Google Search for anything recent."
@@ -503,8 +599,8 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
           if (!isRestore) {
             // Vox speaks first: greet the user and open the conversation.
             const opener = userName
-              ? `(Call connected. The user ${userName} just picked up. Greet them by name like a friend answering a call, and ask one easy, natural question to get talking. One or two short sentences.)`
-              : "(Call connected. You don't know who this is yet. Say hi, introduce yourself as Vox in a few words, and ask their name. One or two short sentences.)";
+              ? `(Session started. Greet ${userName} in your own composed, witty style, mention one small useful thing if it fits (like the time of day), and ask what they need. One or two short sentences.)`
+              : "(Session started. You don't know who this is yet. Greet them, introduce yourself as Vox in a few words, and ask what you should call them. One or two short sentences.)";
             socket.send(JSON.stringify({ clientContent: { turns: [{ role: "user", parts: [{ text: opener }] }], turnComplete: true } }));
             setState("thinking");
           }
@@ -536,7 +632,8 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
               try {
                 result = call.name === "get_latest_news"
                   ? (liveNewsRef.current ? await fetchNews(call.args) : { error: "Live news is turned off by the user." })
-                  : await runBrowserToolRef.current(call.name, call.args);
+                  : call.name === "get_weather" ? await fetchWeather(call.args)
+                  : assistantToolRef.current(call.name, call.args) ?? await runBrowserToolRef.current(call.name, call.args);
               } catch (caught) {
                 result = { error: caught instanceof Error ? caught.message : "The browser action failed." };
               }
@@ -667,6 +764,10 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
     void startRef.current?.();
   }, [cleanup]);
 
+  const forgetName = useCallback(() => {
+    userNameRef.current = ""; setUserName(""); store(NAME_KEY, null);
+  }, []);
+
   const toggleAmbience = useCallback(() => {
     const next = !ambienceOnRef.current;
     ambienceOnRef.current = next;
@@ -691,5 +792,5 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
   }, [cleanup]);
   useEffect(() => { startRef.current = start; }, [start]);
 
-  return { state, error, transcript, muted, responseMode, level, diagnostics, startedAt, start, end, toggleMute, toggleResponseMode, interrupt, ambienceOn, toggleAmbience, liveNews, setLiveNews };
+  return { state, error, transcript, muted, responseMode, level, diagnostics, startedAt, start, end, toggleMute, toggleResponseMode, interrupt, ambienceOn, toggleAmbience, liveNews, setLiveNews, userName, forgetName, replyLanguage };
 }
