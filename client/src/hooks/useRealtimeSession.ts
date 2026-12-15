@@ -68,7 +68,7 @@ type SessionOptions = {
   runBrowserTool: (name: string, args: unknown) => Promise<unknown>;
 };
 
-const emptyDiagnostics: Diagnostics = { connection: "Offline", startedAt: null };
+const emptyDiagnostics: Diagnostics = { connection: "No active call", startedAt: null };
 const makeId = () => globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
 const INPUT_RATE = 16_000;
 const OUTPUT_RATE = 24_000;

@@ -115,7 +115,7 @@ export default function App() {
           <small>Needs the VOX Browser Bridge extension from the repository’s browser-extension folder.</small>
         </section>
         <div className="sheet-grid">
-          <div><span>Connection</span><strong>{session.diagnostics.connection}</strong></div>
+          <div><span>Call</span><strong>{session.diagnostics.connection}</strong></div>
           <div><span>Replies</span><strong>{textMode ? "Text" : "Voice"}</strong></div>
           <div><span>Live news</span><strong>{session.liveNews ? "On" : "Off"}</strong></div>
           <div><span>Language</span><strong>{session.replyLanguage === "auto" ? "Auto-detect" : session.replyLanguage}</strong></div>
