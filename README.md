@@ -33,7 +33,7 @@ The browser receives a single-use ephemeral token that can start a Live API WebS
 
 ## Conversation style
 
-- Vox asks for your name before each conversation, then speaks first: it greets you by name and opens with a question.
+- Each conversation opens with the agent picker (8 agents, each with its own name, voice and personality). Ask the host to call other agents ("Charon, call Puck") for a group call; guests reply via Gemini text + TTS in their own voices (`AGENT_TEXT_MODEL`, `AGENT_TTS_MODEL` env vars).
 - The persona prompt (`server/src/config.ts`) makes Vox talk like a person on a call: short turns, natural pauses and reactions, no read-out lists, active follow-ups. It still says it is an AI if sincerely asked.
 - If you go quiet for about 14 seconds, Vox keeps the conversation going (at most twice in a row).
 - Google Search grounding is enabled, so news, sports and other recent questions are searched live.

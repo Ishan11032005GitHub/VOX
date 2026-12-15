@@ -13,7 +13,7 @@ export function Transcript({ entries, visible }: { entries: TranscriptEntry[]; v
     <div className="transcript-head"><MessageSquareText size={14}/> Transcript<span className="live"/></div>
     <div className="transcript-list" ref={listRef} aria-live="polite">
       {entries.length === 0 ? <div className="transcript-empty">Your conversation will appear here.</div> : entries.map((entry) => <article className={`msg ${entry.role}`} key={entry.id}>
-        <span className="who">{entry.role === "user" ? "You" : "Vox"}</span>
+        <span className="who">{entry.role === "user" ? "You" : entry.speaker ?? "Vox"}</span>
         <p>{entry.text}{entry.partial ? <span className="cursor">▍</span> : null}</p>
       </article>)}
     </div>

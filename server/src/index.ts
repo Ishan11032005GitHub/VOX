@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { MODEL, VOICE_NAME, VOICES, buildSessionConfig, buildTokenConstraints, isVoiceName } from "./config.js";
 import { fetchLatestNews } from "./news.js";
 import { fetchWeather } from "./weather.js";
+import { agentSpeak, parseAgentRequest } from "./agents.js";
 
 const app = express();
 const port = Number(process.env.PORT || 3001);
@@ -20,7 +21,7 @@ app.use(helmet({
   contentSecurityPolicy: { directives: { "connect-src": ["'self'", "wss://generativelanguage.googleapis.com"] } }
 }));
 app.use(cors({ origin, methods: ["GET", "POST"], allowedHeaders: ["Content-Type"] }));
-app.use(express.json({ limit: "16kb" }));
+app.use(express.json({ limit: "64kb" }));
 
 const tokenLimiter = rateLimit({ windowMs: 60_000, limit: 12, standardHeaders: "draft-7", legacyHeaders: false, message: { error: "Too many session requests. Please wait a moment." } });
 
@@ -42,6 +43,20 @@ app.get("/api/weather", newsLimiter, async (req, res) => {
   } catch (error) {
     console.error("Weather unavailable", error instanceof Error ? error.message : "unknown");
     return res.status(502).json({ error: "The weather service is unavailable right now." });
+  }
+});
+
+const agentLimiter = rateLimit({ windowMs: 60_000, limit: 20, standardHeaders: "draft-7", legacyHeaders: false, message: { error: "Too many agent requests. Please wait a moment." } });
+app.post("/api/agents/speak", agentLimiter, async (req, res) => {
+  if (req.get("origin") !== origin) return res.status(403).json({ error: "Origin not allowed." });
+  if (!process.env.GEMINI_API_KEY) return res.status(503).json({ error: "Server is missing GEMINI_API_KEY." });
+  const request = parseAgentRequest(req.body);
+  if (!request) return res.status(400).json({ error: "Invalid agent request." });
+  try {
+    return res.json(await agentSpeak(request, process.env.GEMINI_API_KEY));
+  } catch (error) {
+    console.error("Agent reply failed", error instanceof Error ? error.message : "unknown");
+    return res.status(502).json({ error: `${request.agent} couldn't respond right now.` });
   }
 });
 

@@ -45,7 +45,10 @@ export default function App() {
     setShowStart(false);
     void session.start();
   };
-  const stateLabel = session.state === "speaking" && textMode ? "Writing…" : labels[session.state];
+  const stateLabel = session.speakingAgent
+    ? (session.state === "speaking" ? `${session.speakingAgent} is speaking` : `${session.speakingAgent} is joining…`)
+    : active && session.state === "speaking" && !textMode ? `${session.voice} is speaking`
+    : session.state === "speaking" && textMode ? "Writing…" : labels[session.state];
   const hint = session.state === "disconnected" ? "Talk naturally. Interrupt anytime."
     : session.state === "connecting" ? "Setting up a secure audio line"
     : session.state === "error" ? "Tap retry to reconnect"
@@ -67,6 +70,15 @@ export default function App() {
           <h1>{stateLabel}</h1>
           <p>{hint}</p>
         </div>
+        {active && <div className="roster" aria-label="Agents in this call">
+          {[session.voice, ...session.guests].map((name, i) => {
+            const talking = session.speakingAgent ? session.speakingAgent === name : i === 0 && session.state === "speaking";
+            return <span key={name} className={`roster-chip ${talking ? "talking" : ""}`}>
+              <span className={`agent-avatar ${VOICES[name].gender}`}>{name[0]}</span>{name}{i === 0 && <small>host</small>}
+              {i > 0 && <button onClick={() => session.dismissGuest(name)} aria-label={`Remove ${name} from the call`}><X size={12}/></button>}
+            </span>;
+          })}
+        </div>}
         {session.pendingLink && <div className="link-card" role="status">
         <a className="link-open" href={session.pendingLink.url} target="_blank" rel="noopener noreferrer" onClick={() => window.setTimeout(session.clearLink, 300)}><ExternalLink size={16}/>{session.pendingLink.label}</a>
         <button className="icon-btn" onClick={session.clearLink} aria-label="Dismiss"><X size={16}/></button>

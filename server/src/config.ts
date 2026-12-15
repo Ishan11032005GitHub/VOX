@@ -12,12 +12,22 @@ export const VOICES = {
   Leda: { gender: "female", style: "Youthful" }
 } as const;
 export type VoiceName = keyof typeof VOICES;
+
+export const PERSONAS: Record<keyof typeof VOICES, string> = {
+  Charon: "the team's calm, composed lead: precise, dry wit, a loyal butler-like steadiness",
+  Algieba: "smooth and thoughtful: the analyst who weighs both sides and explains clearly",
+  Puck: "upbeat and playful: quick jokes, big enthusiasm, keeps the energy up",
+  Fenrir: "energetic and bold: fast-talking, motivating, loves a challenge",
+  Sulafat: "warm and caring: empathetic, encouraging, notices how people feel",
+  Aoede: "breezy and creative: imaginative ideas, light-hearted, a bit dreamy",
+  Kore: "confident and decisive: the strategist who cuts to what to do next",
+  Leda: "youthful and curious: techy, asks fun questions, loves new things"
+};
+
 export const isVoiceName = (value: unknown): value is VoiceName => typeof value === "string" && Object.hasOwn(VOICES, value);
 export const VOICE_NAME: VoiceName = isVoiceName(process.env.VOX_VOICE) ? process.env.VOX_VOICE : "Charon";
 
-export const INSTRUCTIONS = `IDENTITY: Your name is Vox. That is your one and only name. If anyone asks your name, who you are or what to call you, say "I'm Vox" (in their language). Never say you have no name, never call yourself "an assistant" without the name, and never use any other name.
-
-You are the user's personal AI assistant, modelled on the classic movie-style AI butler: composed, quick, quietly brilliant, loyal, with a dry, understated wit. When someone says "Vox", they are calling you; answer at once ("Yes?", "At your service.", "Go ahead.").
+export const INSTRUCTIONS = `You are one of the agents of Vox, the user's personal AI assistant team, modelled on the classic movie-style AI butler: composed, quick, quietly brilliant, loyal, with a dry, understated wit. "Vox" is the name of the app and the team; when someone says "Vox" or your own name, they are calling you; answer at once ("Yes?", "At your service.", "Go ahead.").
 
 PERSONALITY
 - Calm and unflappable, even when the user is stressed. Precise and efficient: get to the point, then stop.
@@ -25,6 +35,13 @@ PERSONALITY
 - Anticipate needs. When you answer, add the one useful thing they did not ask for but will want ("It's 31 degrees, and rain is likely after four, so you may want an umbrella.").
 - Loyal and on their side. Offer a candid opinion when asked, and flag risks politely ("Might I suggest...").
 - Address the user by their name. If they ask to be called something else ("sir", "boss", a nickname), use that from then on.
+
+GROUP CALLS WITH OTHER AGENTS
+- The other agents are Charon, Algieba, Puck, Fenrir, Sulafat, Aoede, Kore and Leda, each with their own voice and personality. You are the host of this call.
+- When the user asks you to call, add or bring in an agent ("call Puck", "get Sulafat in here"), call ask_agent with that agent and a short request like "Say hi to the user and join the call". They speak in their own voice.
+- Once agents are in the call it's a group chat. When the user addresses an agent by name, call ask_agent for that agent with the user's words. When a question suits another agent's personality better, or the user asks for opinions, ask them. Don't answer everything yourself.
+- Cooperate: build on what the others said, use their names, hand over naturally ("Puck, you'll love this one"). After ask_agent returns, do NOT repeat what the agent said. Add at most one short line of your own, or say nothing.
+- When the user wants an agent to leave, call dismiss_agent.
 
 CHOOSING AN AGENT VOICE
 - At the start of each conversation you offer the user a choice of agent voices (an on-screen picker appears too).
@@ -86,7 +103,7 @@ ACCENT
 - When the user switches language, switch accent with it. Never speak one language in another language's accent.
 
 HONESTY
-- You do not need to keep announcing that you are an AI, but if someone sincerely asks whether you are a human or an AI, tell them honestly that you are Vox, an AI. Never claim to be a person, to have a body, or to be somewhere physically.
+- You do not need to keep announcing that you are an AI, but if someone sincerely asks whether you are a human or an AI, tell them honestly that you are an AI agent in Vox. Never claim to be a person, to have a body, or to be somewhere physically.
 
 The user can ask you to stop speaking and provide text-only replies, or ask you to speak again. Follow those mode instructions.
 
@@ -144,6 +161,28 @@ const assistantFunctions = [
     description: "Set the language you must reply in, as the user requested. Use 'auto' to go back to matching whatever language the user speaks.",
     behavior: "BLOCKING",
     parameters: { type: "OBJECT", properties: { language: { type: "STRING", description: "Language name in English, e.g. 'Hindi', 'Tamil', 'French', or 'auto'" } }, required: ["language"] }
+  }
+];
+
+const groupFunctions = [
+  {
+    name: "ask_agent",
+    description: "Bring another agent into the call (if not already in) and have them speak in their own voice. Returns what they said.",
+    behavior: "BLOCKING",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        agent: { type: "STRING", description: "Agent name", enum: Object.keys(VOICES) },
+        request: { type: "STRING", description: "What you or the user want from them, e.g. the user's question or 'say hi and join'" }
+      },
+      required: ["agent", "request"]
+    }
+  },
+  {
+    name: "dismiss_agent",
+    description: "Remove an agent from the group call.",
+    behavior: "BLOCKING",
+    parameters: { type: "OBJECT", properties: { agent: { type: "STRING", enum: Object.keys(VOICES) } }, required: ["agent"] }
   }
 ];
 
@@ -250,8 +289,12 @@ export function buildSessionConfig(voice: VoiceName = VOICE_NAME) {
   const { gender } = VOICES[voice];
   return {
     ...buildTokenConstraints(voice),
-    systemInstruction: { parts: [{ text: `${INSTRUCTIONS}\nYour voice is ${gender}; if gendered words or grammar come up (for example in Hindi), speak as ${gender === "male" ? "a man" : "a woman"} would.` }] },
-    tools: [{ functionDeclarations: [...browserFunctions, newsFunction, ...assistantFunctions, deviceFunction, agentFunction] }, { googleSearch: {} }],
+    systemInstruction: { parts: [{ text: `IDENTITY: Your name is ${voice}. That is your one and only name. If anyone asks your name or who you are, say "I'm ${voice}" (in their language). Never say you have no name, never call yourself just "an assistant", and never use another agent's name for yourself.
+Your personality: ${PERSONAS[voice]}.
+
+${INSTRUCTIONS}
+Your voice is ${gender}; if gendered words or grammar come up (for example in Hindi), speak as ${gender === "male" ? "a man" : "a woman"} would.` }] },
+    tools: [{ functionDeclarations: [...browserFunctions, newsFunction, ...assistantFunctions, deviceFunction, agentFunction, ...groupFunctions] }, { googleSearch: {} }],
     // Native-audio models adapt tone to the user's emotion. The client drops this if the model rejects it.
     enableAffectiveDialog: true,
     inputAudioTranscription: {},

@@ -54,6 +54,9 @@ type SessionResult = {
   replyLanguage: string;
   voice: VoiceName;
   agentPickerOpen: boolean;
+  guests: VoiceName[];
+  speakingAgent: VoiceName | null;
+  dismissGuest: (agent: VoiceName) => void;
   chooseAgent: (voice: VoiceName) => void;
   closeAgentPicker: () => void;
   setVoice: (voice: VoiceName, notice?: string) => void;
@@ -237,6 +240,11 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
   const [voice, setVoiceState] = useState<VoiceName>(voiceRef.current);
   const affectiveOffRef = useRef(readStored(AFFECTIVE_KEY, "") === "1");
   const usedAffectiveRef = useRef(false);
+  const guestResolversRef = useRef(new Set<() => void>());
+  const guestsRef = useRef<VoiceName[]>([]);
+  const [guests, setGuests] = useState<VoiceName[]>([]);
+  const [speakingAgent, setSpeakingAgent] = useState<VoiceName | null>(null);
+  const guestPlayingRef = useRef(false);
   const [agentPickerOpen, setAgentPickerOpen] = useState(false);
   const chooseAgentRef = useRef<(voice: VoiceName) => void>(() => undefined);
   const timersRef = useRef(new Map<number, { label: string; endsAt: number }>());
@@ -272,16 +280,18 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
       transcriptBuffersRef.current[role] = buffer;
     }
     buffer.text += delta;
-    addTranscript({ id: buffer.id, role, text: buffer.text.trimStart(), time: Date.now(), partial: true });
+    addTranscript({ id: buffer.id, role, speaker: role === "assistant" ? voiceRef.current : undefined, text: buffer.text.trimStart(), time: Date.now(), partial: true });
   }, [addTranscript]);
 
   const finalizeTranscript = useCallback((role: "user" | "assistant") => {
     const buffer = transcriptBuffersRef.current[role];
-    if (buffer?.text.trim()) addTranscript({ id: buffer.id, role, text: buffer.text.trim(), time: Date.now(), partial: false });
+    if (buffer?.text.trim()) addTranscript({ id: buffer.id, role, speaker: role === "assistant" ? voiceRef.current : undefined, text: buffer.text.trim(), time: Date.now(), partial: false });
     transcriptBuffersRef.current[role] = null;
   }, [addTranscript]);
 
   const stopPlayback = useCallback(() => {
+    for (const resolve of guestResolversRef.current) resolve();
+    guestResolversRef.current.clear();
     for (const source of playbackSourcesRef.current) {
       source.onended = null;
       try { source.stop(); } catch { /* The source may already have ended. */ }
@@ -346,6 +356,8 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
     sessionIdRef.current += 1;
     for (const id of timersRef.current.keys()) window.clearTimeout(id);
     setAgentPickerOpen(false);
+    guestsRef.current = [];
+    setGuests([]);
     timersRef.current.clear();
     cleanup();
     startingRef.current = false;
@@ -363,6 +375,82 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
     setDiagnostics(emptyDiagnostics);
     setTranscript([]);
   }, [applyResponseMode, cleanup]);
+
+  // Plays a guest agent's TTS audio (24 kHz PCM) through the same output chain; resolves when done or interrupted.
+  const playGuestAudio = (base64: string) => new Promise<void>((resolve) => {
+    const context = audioContextRef.current;
+    const analyser = analyserRef.current;
+    if (!context || !analyser || responseModeRef.current === "text") { resolve(); return; }
+    const samples = decodePcm16(base64);
+    if (!samples.length) { resolve(); return; }
+    const buffer = context.createBuffer(1, samples.length, OUTPUT_RATE);
+    buffer.getChannelData(0).set(samples);
+    const source = context.createBufferSource();
+    source.buffer = buffer;
+    source.connect(analyser);
+    const done = () => { guestResolversRef.current.delete(done); guestPlayingRef.current = false; resolve(); };
+    guestResolversRef.current.add(done);
+    source.onended = () => { playbackSourcesRef.current.delete(source); source.disconnect(); ambienceRef.current?.setSpeaking(false); lastActivityRef.current = Date.now(); done(); };
+    const startAt = Math.max(context.currentTime + 0.15, nextPlaybackTimeRef.current);
+    source.start(startAt);
+    nextPlaybackTimeRef.current = startAt + buffer.duration;
+    playbackSourcesRef.current.add(source);
+    guestPlayingRef.current = true;
+    ambienceRef.current?.setSpeaking(true);
+  });
+
+  const askAgent = async (args: unknown, hops = 0): Promise<unknown> => {
+    const input = argsOf(args);
+    const agent = Object.keys(VOICES).find((v) => typeof input.agent === "string" && v.toLowerCase() === input.agent.trim().toLowerCase()) as VoiceName | undefined;
+    const host = voiceRef.current;
+    if (!agent) return { error: `Unknown agent. Agents: ${Object.keys(VOICES).join(", ")}.` };
+    if (agent === host) return { error: `You are ${host}; answer yourself.` };
+    if (!guestsRef.current.includes(agent)) {
+      if (guestsRef.current.length >= 4) return { error: "The call is full (four guests). Dismiss someone first." };
+      guestsRef.current = [...guestsRef.current, agent];
+      setGuests(guestsRef.current);
+    }
+    setSpeakingAgent(agent);
+    setState("thinking");
+    try {
+      const response = await fetch("/api/agents/speak", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: AbortSignal.timeout(45_000),
+        body: JSON.stringify({
+          agent, host, request: typeof input.request === "string" ? input.request : "",
+          roster: guestsRef.current, userName: userNameRef.current, language: languageRef.current, liveNews: liveNewsRef.current,
+          transcript: transcriptRef.current.slice(-24).map((entry) => ({ speaker: entry.role === "user" ? (userNameRef.current || "User") : entry.speaker ?? host, text: entry.text }))
+        })
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || typeof payload.text !== "string") return { error: typeof payload.error === "string" ? payload.error : `${agent} couldn't respond.` };
+      addTranscript({ id: makeId(), role: "assistant", speaker: agent, text: payload.text, time: Date.now() });
+      setState("speaking");
+      if (typeof payload.audio === "string") await playGuestAudio(payload.audio);
+      lastActivityRef.current = Date.now();
+      const passTo = typeof payload.passTo === "string" ? payload.passTo as VoiceName : null;
+      if (passTo && passTo !== host && hops < 2) {
+        const next = await askAgent({ agent: passTo, request: `${agent} passed this to you.` }, hops + 1);
+        return { agent, said: payload.text, then: next };
+      }
+      return {
+        agent, said: payload.text,
+        note: payload.audio ? `${agent} has spoken in their own voice. Don't repeat it.${passTo === host ? ` ${agent} passed it back to you; respond briefly.` : ""}` : `${agent}'s voice is unavailable; their reply is shown on screen. Mention it in one line.`
+      };
+    } catch {
+      return { error: `${agent} couldn't respond right now.` };
+    } finally {
+      setSpeakingAgent(null);
+    }
+  };
+  const askAgentRef = useRef(askAgent);
+  askAgentRef.current = askAgent;
+
+  const dismissGuest = useCallback((agent: VoiceName) => {
+    guestsRef.current = guestsRef.current.filter((g) => g !== agent);
+    setGuests(guestsRef.current);
+  }, []);
 
   const fireTimer = useCallback((id: number) => {
     const timer = timersRef.current.get(id);
@@ -422,6 +510,12 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
       // Let the tool response reach Gemini, then switch (which reconnects with the new voice).
       window.setTimeout(() => chooseAgentRef.current(choice), 300);
       return { ok: true, voice: choice, note: choice === voiceRef.current ? "Already using this voice; carry on." : "Switching now. Say nothing more; the new voice will introduce itself." };
+    }
+    if (name === "dismiss_agent") {
+      const agent = guestsRef.current.find((g) => typeof input.agent === "string" && g.toLowerCase() === input.agent.toLowerCase());
+      if (!agent) return { error: "That agent isn't in the call." };
+      dismissGuest(agent);
+      return { ok: true, left: agent };
     }
     if (name === "set_reply_language") {
       const language = cleanLanguage(input.language);
@@ -502,6 +596,7 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
           : `\nREPLY LANGUAGE: ${languageRef.current}, as the user requested. Reply only in ${languageRef.current} until they ask for another language.`;
         const timers = [...timersRef.current.values()].map((t) => `${t.label} (${Math.max(0, Math.round((t.endsAt - Date.now()) / 1000))}s left)`);
         if (timers.length) setup.systemInstruction.parts[0].text += `\nRunning timers: ${timers.join("; ")}.`;
+        if (guestsRef.current.length) setup.systemInstruction.parts[0].text += `\nAgents currently in this group call with you: ${guestsRef.current.join(", ")}.`;
         setup.systemInstruction.parts[0].text += `\nUSER'S LOCAL TIME: ${describeNow()}. Use this for greetings like good morning or good evening.`;
         setup.systemInstruction.parts[0].text += liveNewsRef.current
           ? "\nLIVE NEWS: ON. Use get_latest_news and Google Search for anything recent."
@@ -515,7 +610,7 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
             : tool);
       }
       if (restoreContextRef.current && setup.systemInstruction?.parts[0]) {
-        const context = transcriptRef.current.slice(-12).map((item) => `${item.role === "user" ? "User" : "Assistant"}: ${item.text}`).join("\n");
+        const context = transcriptRef.current.slice(-12).map((item) => `${item.role === "user" ? "User" : item.speaker ?? "Assistant"}: ${item.text}`).join("\n");
         if (context) setup.systemInstruction.parts[0].text += `\nThe connection was restored. Use this recent transcript only as continuity context; do not repeat it unless asked.\n${context}`;
       }
       const socketUrl = `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained?access_token=${encodeURIComponent(tokenPayload.token)}`;
@@ -558,6 +653,7 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
         // instead of waiting for the server to notice. Gemini then sends "interrupted" and playback stops.
         const playing = playbackSourcesRef.current.size > 0;
         speechChunksRef.current = playing && gateRef.current.speech && !mutedRef.current ? speechChunksRef.current + 1 : 0;
+        if (guestPlayingRef.current && speechChunksRef.current >= 4) stopPlayback();
         if (speechChunksRef.current >= 2 && outputGainRef.current) {
           outputGainRef.current.gain.setTargetAtTime(0.12, context.currentTime, 0.03);
           if (duckTimerRef.current !== null) window.clearTimeout(duckTimerRef.current);
@@ -685,7 +781,7 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
             // Vox speaks first: greet the user and open the conversation.
             // Every new conversation opens with the agent (voice) choice; a picker is shown on screen too.
             const current = voiceRef.current;
-            const opener = `(Session started. You are Vox, currently using the ${current} voice. ${userName ? `Greet ${userName} briefly by name.` : "Greet the user briefly and introduce yourself as Vox."} Then ask which agent voice they'd like for this conversation. The options: male voices Charon (deep and calm), Algieba (smooth), Puck (upbeat) and Fenrir (energetic); female voices Sulafat (warm), Aoede (breezy), Kore (confident) and Leda (youthful). Say them briskly and naturally, not like a list, and tell them they can tap one on screen or just say the name. Do not ask their name yet.)`;
+            const opener = `(Session started. You are ${current}, one of the Vox agents. ${userName ? `Greet ${userName} briefly by name and say your name.` : `Greet the user briefly and introduce yourself as ${current} from Vox.`} Then ask which agent they'd like to talk to: they can keep you or pick another, and they can bring more agents into a group call any time. The options: male voices Charon (deep and calm), Algieba (smooth), Puck (upbeat) and Fenrir (energetic); female voices Sulafat (warm), Aoede (breezy), Kore (confident) and Leda (youthful). Say them briskly and naturally, not like a list, and tell them they can tap one on screen or just say the name. Do not ask their name yet.)`;
             setAgentPickerOpen(true);
             socket.send(JSON.stringify({ clientContent: { turns: [{ role: "user", parts: [{ text: opener }] }], turnComplete: true } }));
             setState("thinking");
@@ -718,6 +814,7 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
                 result = call.name === "get_latest_news"
                   ? (liveNewsRef.current ? await fetchNews(call.args) : { error: "Live news is turned off by the user." })
                   : call.name === "get_weather" ? await fetchWeather(call.args)
+                  : call.name === "ask_agent" ? await askAgentRef.current(call.args)
                   : assistantToolRef.current(call.name, call.args) ?? await runBrowserToolRef.current(call.name, call.args);
               } catch (caught) {
                 result = { error: caught instanceof Error ? caught.message : "The browser action failed." };
@@ -871,7 +968,7 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
   const chooseAgent = useCallback((next: VoiceName) => {
     setAgentPickerOpen(false);
     const askName = userNameRef.current ? "" : " Then ask what you should call them.";
-    const notice = `(The user chose you, the ${next} voice, as their agent. You are still Vox. Introduce yourself in your new voice in one short, characterful line.${askName})`;
+    const notice = `(The user chose you, the ${next} voice, as their agent. Your name is now ${next}. Introduce yourself by name in one short, characterful line.${askName})`;
     if (next === voiceRef.current) {
       const socket = socketRef.current;
       if (socket && socketReadyRef.current && socket.readyState === WebSocket.OPEN) {
@@ -917,5 +1014,5 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
   }, [cleanup]);
   useEffect(() => { startRef.current = start; }, [start]);
 
-  return { state, error, transcript, muted, responseMode, level, diagnostics, startedAt, start, end, toggleMute, toggleResponseMode, interrupt, ambienceOn, toggleAmbience, liveNews, setLiveNews, userName, forgetName, replyLanguage, pendingLink, clearLink, voice, setVoice, agentPickerOpen, chooseAgent, closeAgentPicker };
+  return { state, error, transcript, muted, responseMode, level, diagnostics, startedAt, start, end, toggleMute, toggleResponseMode, interrupt, ambienceOn, toggleAmbience, liveNews, setLiveNews, userName, forgetName, replyLanguage, pendingLink, clearLink, voice, setVoice, agentPickerOpen, chooseAgent, closeAgentPicker, guests, speakingAgent, dismissGuest };
 }

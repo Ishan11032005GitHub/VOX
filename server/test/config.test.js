@@ -25,7 +25,7 @@ test("voice instructions disclose AI identity and support code-switching", () =>
   assert.match(INSTRUCTIONS, /Hindi and Hinglish/i);
   assert.match(INSTRUCTIONS, /set_reply_language/);
   assert.match(INSTRUCTIONS, /ask for it out loud/);
-  assert.ok(SESSION_CONFIG.systemInstruction.parts[0].text.startsWith(INSTRUCTIONS));
+  assert.ok(SESSION_CONFIG.systemInstruction.parts[0].text.includes(INSTRUCTIONS));
 });
 
 test("browser tools are bounded and require confirmation for form submission", () => {
@@ -44,7 +44,9 @@ test("browser tools are bounded and require confirmation for form submission", (
     "remember_user_name",
     "set_reply_language",
     "open_on_device",
-    "choose_agent"
+    "choose_agent",
+    "ask_agent",
+    "dismiss_agent"
   ]);
   assert.ok(declarations.every((tool) => tool.behavior === "BLOCKING"));
   assert.match(declarations.find(({ name }) => name === "browser_submit_form").description, /explicit confirmation/i);
@@ -52,8 +54,8 @@ test("browser tools are bounded and require confirmation for form submission", (
 });
 
 test("Vox knows its name, uses Google Search for news and stays honest about being an AI", () => {
-  assert.match(INSTRUCTIONS, /Your name is Vox/);
-  assert.match(INSTRUCTIONS, /Never say you have no name/);
+  assert.match(SESSION_CONFIG.systemInstruction.parts[0].text, /Your name is Charon/);
+  assert.match(buildSessionConfig("Puck").systemInstruction.parts[0].text, /I'm Puck/);
   assert.deepEqual(SESSION_CONFIG.tools[1], { googleSearch: {} });
   assert.match(INSTRUCTIONS, /search first/i);
   assert.match(INSTRUCTIONS, /Never claim to be a person/);
