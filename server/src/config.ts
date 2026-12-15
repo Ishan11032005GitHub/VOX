@@ -298,11 +298,11 @@ Your voice is ${gender}; if gendered words or grammar come up (for example in Hi
     tools: [{ functionDeclarations: [...browserFunctions, newsFunction, ...assistantFunctions, deviceFunction, agentFunction, ...groupFunctions] }, { googleSearch: {} }],
     // Native-audio models adapt tone to the user's emotion. The client drops this if the model rejects it.
     enableAffectiveDialog: true,
-    // Turn detection tuned for listening: catch the start of speech quickly, but wait for a real pause
+    // Turn detection: LOW start sensitivity so speaker echo isn't mistaken for the user (which cut sentences off); wait for a real pause
     // before deciding the user has finished, so hesitant or long sentences aren't cut off mid-thought.
     realtimeInputConfig: {
       automaticActivityDetection: {
-        startOfSpeechSensitivity: "START_SENSITIVITY_HIGH",
+        startOfSpeechSensitivity: "START_SENSITIVITY_LOW",
         endOfSpeechSensitivity: "END_SENSITIVITY_LOW",
         prefixPaddingMs: 300,
         silenceDurationMs: 750

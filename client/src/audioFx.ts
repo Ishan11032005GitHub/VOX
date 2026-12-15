@@ -76,13 +76,15 @@ export function createAmbience(context: AudioContext, destination: AudioNode = c
  * is not transcribed as the user. Loud speech still passes, so barge-in keeps working.
  */
 export class MicNoiseGate {
-  private floor = 0.004;
   private gain = 1;
   private hold = 0;
   private prevIn = 0;
   private prevOut = 0;
   /** True when the last chunk looked like the user speaking (above the current gate threshold). */
   speech = false;
+  /** Loudness of the last chunk and the tracked noise floor, used by the echo guard. */
+  rms = 0;
+  floor = 0.004;
 
   process(samples: Float32Array, sampleRate: number, playbackActive: boolean): Float32Array {
     const output = new Float32Array(samples.length);
@@ -100,6 +102,7 @@ export class MicNoiseGate {
     this.floor = Math.min(Math.max(this.floor, 0.0008), 0.05);
     const threshold = playbackActive ? Math.max(this.floor * 5, 0.025) : Math.max(this.floor * 2.2, 0.006);
     this.speech = rms > threshold;
+    this.rms = rms;
     if (this.speech) this.hold = playbackActive ? 3 : 9; else if (this.hold > 0) this.hold -= 1;
     // When idle the gate only softens noise (about -10 dB) so quiet syllables and word endings still reach recognition.
     const target = this.hold > 0 ? 1 : (playbackActive ? 0.02 : 0.32);

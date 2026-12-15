@@ -247,6 +247,9 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
   const outputGainRef = useRef<GainNode | null>(null);
   const duckTimerRef = useRef<number | null>(null);
   const speechChunksRef = useRef(0);
+  const heldRef = useRef<Int16Array[]>([]);
+  const bargeInRef = useRef(false);
+  const playEndAtRef = useRef(0);
   stateRef.current = state;
   mutedRef.current = muted;
   runBrowserToolRef.current = runBrowserTool;
@@ -278,6 +281,7 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
   }, [addTranscript]);
 
   const stopPlayback = useCallback(() => {
+    if (playbackSourcesRef.current.size) playEndAtRef.current = Date.now();
     for (const resolve of guestResolversRef.current) resolve();
     guestResolversRef.current.clear();
     for (const source of playbackSourcesRef.current) {
@@ -378,7 +382,7 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
     source.connect(analyser);
     const done = () => { guestResolversRef.current.delete(done); guestPlayingRef.current = false; resolve(); };
     guestResolversRef.current.add(done);
-    source.onended = () => { playbackSourcesRef.current.delete(source); source.disconnect(); ambienceRef.current?.setSpeaking(false); lastActivityRef.current = Date.now(); done(); };
+    source.onended = () => { playbackSourcesRef.current.delete(source); if (!playbackSourcesRef.current.size) playEndAtRef.current = Date.now(); source.disconnect(); ambienceRef.current?.setSpeaking(false); lastActivityRef.current = Date.now(); done(); };
     const startAt = Math.max(context.currentTime + 0.15, nextPlaybackTimeRef.current);
     source.start(startAt);
     nextPlaybackTimeRef.current = startAt + buffer.duration;
@@ -636,24 +640,44 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
       const resampler = new SpeechResampler(context.sampleRate);
       processor.onaudioprocess = (event) => {
         if (!socketReadyRef.current || socket.readyState !== WebSocket.OPEN) return;
-        const cleaned = gateRef.current.process(event.inputBuffer.getChannelData(0), context.sampleRate, playbackSourcesRef.current.size > 0);
-        const samples = resampler.process(cleaned);
-        // Local barge-in: as soon as the user talks over Vox, duck its voice instantly
-        // instead of waiting for the server to notice. Gemini then sends "interrupted" and playback stops.
-        const playing = playbackSourcesRef.current.size > 0;
-        speechChunksRef.current = playing && gateRef.current.speech && !mutedRef.current ? speechChunksRef.current + 1 : 0;
-        if (guestPlayingRef.current && speechChunksRef.current >= 4) stopPlayback();
-        if (speechChunksRef.current >= 2 && outputGainRef.current) {
-          outputGainRef.current.gain.setTargetAtTime(0.12, context.currentTime, 0.03);
-          if (duckTimerRef.current !== null) window.clearTimeout(duckTimerRef.current);
-          duckTimerRef.current = window.setTimeout(() => {
-            duckTimerRef.current = null;
-            outputGainRef.current?.gain.setTargetAtTime(1, context.currentTime, 0.15);
-          }, 1_400);
+        // Echo guard: while an agent is talking (and briefly after), its voice leaks from the speaker into the mic.
+        // If Gemini hears that, it thinks the user interrupted and cuts the sentence off. So during playback we send
+        // silence, and only let the mic through once the user is clearly speaking over it (loud, ~0.25 s sustained).
+        const playing = playbackSourcesRef.current.size > 0 || Date.now() - playEndAtRef.current < 350;
+        const gate = gateRef.current;
+        const cleaned = gate.process(event.inputBuffer.getChannelData(0), context.sampleRate, playing);
+        let samples = resampler.process(cleaned);
+        event.outputBuffer.getChannelData(0).fill(0);
+        if (!samples.length) return;
+        const sendPcm = (pcm: Int16Array) => socket.send(JSON.stringify({ realtimeInput: { audio: { data: encodeBase64(pcm), mimeType: `audio/pcm;rate=${INPUT_RATE}` } } }));
+        if (playing && !bargeInRef.current) {
+          const strong = !mutedRef.current && gate.rms > Math.max(Math.min(gate.floor, 0.01) * 8, 0.06);
+          speechChunksRef.current = strong ? speechChunksRef.current + 1 : 0;
+          heldRef.current.push(samples);
+          if (heldRef.current.length > 3) heldRef.current.shift();
+          if (speechChunksRef.current >= 3) {
+            // Real barge-in: duck (or stop a guest) at once, then give Gemini the words we held back.
+            bargeInRef.current = true;
+            if (guestPlayingRef.current) stopPlayback();
+            if (outputGainRef.current) {
+              outputGainRef.current.gain.setTargetAtTime(0.12, context.currentTime, 0.03);
+              if (duckTimerRef.current !== null) window.clearTimeout(duckTimerRef.current);
+              duckTimerRef.current = window.setTimeout(() => {
+                duckTimerRef.current = null;
+                outputGainRef.current?.gain.setTargetAtTime(1, context.currentTime, 0.15);
+              }, 1_600);
+            }
+            heldRef.current.forEach(sendPcm);
+            heldRef.current = [];
+            return;
+          }
+          samples = new Int16Array(samples.length); // silence keeps the stream steady without the echo
+        } else if (!playing) {
+          bargeInRef.current = false;
+          speechChunksRef.current = 0;
+          heldRef.current = [];
         }
-        if (samples.length) {
-          socket.send(JSON.stringify({ realtimeInput: { audio: { data: encodeBase64(samples), mimeType: `audio/pcm;rate=${INPUT_RATE}` } } }));
-        }
+        sendPcm(samples);
         event.outputBuffer.getChannelData(0).fill(0);
       };
 
@@ -684,6 +708,7 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
           playbackSourcesRef.current.delete(source);
           source.disconnect();
           if (playbackSourcesRef.current.size === 0) {
+            playEndAtRef.current = Date.now();
             ambienceRef.current?.setSpeaking(false);
             lastActivityRef.current = Date.now();
             if (socketReadyRef.current && mountedRef.current) setState("listening");
