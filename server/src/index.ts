@@ -5,7 +5,7 @@ import helmet from "helmet";
 import rateLimit from "express-rate-limit";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { MODEL, SESSION_CONFIG, TOKEN_SETUP_CONSTRAINTS } from "./config.js";
+import { MODEL, VOICE_NAME, VOICES, buildSessionConfig, buildTokenConstraints, isVoiceName } from "./config.js";
 import { fetchLatestNews } from "./news.js";
 import { fetchWeather } from "./weather.js";
 
@@ -45,6 +45,8 @@ app.get("/api/weather", newsLimiter, async (req, res) => {
   }
 });
 
+app.get("/api/voices", (_req, res) => res.json({ default: VOICE_NAME, voices: VOICES }));
+
 app.get("/api/health", (_req, res) => res.json({ ok: true, model: MODEL, timestamp: new Date().toISOString() }));
 
 // Returns a single-use, short-lived token; the permanent Gemini API key stays on the server.
@@ -55,6 +57,7 @@ app.post("/api/realtime/token", tokenLimiter, async (req, res) => {
   res.setHeader("Pragma", "no-cache");
   if (!process.env.GEMINI_API_KEY) return res.status(503).json({ error: "Server is missing GEMINI_API_KEY. Add it to the server environment." });
 
+  const voice = isVoiceName(req.body?.voice) ? req.body.voice : VOICE_NAME;
   try {
     const now = Date.now();
     const upstream = await fetch("https://generativelanguage.googleapis.com/v1beta/auth_tokens", {
@@ -64,7 +67,7 @@ app.post("/api/realtime/token", tokenLimiter, async (req, res) => {
         uses: 1,
         expireTime: new Date(now + 30 * 60 * 1000).toISOString(),
         newSessionExpireTime: new Date(now + 60 * 1000).toISOString(),
-        bidiGenerateContentSetup: TOKEN_SETUP_CONSTRAINTS
+        bidiGenerateContentSetup: buildTokenConstraints(voice)
       }),
       signal: AbortSignal.timeout(15_000)
     });
@@ -77,7 +80,7 @@ app.post("/api/realtime/token", tokenLimiter, async (req, res) => {
       console.error("Gemini token response did not match the expected schema");
       return res.status(502).json({ error: "Gemini returned an unexpected token response." });
     }
-    return res.json({ token: payload.name, model: MODEL, setup: SESSION_CONFIG });
+    return res.json({ token: payload.name, model: MODEL, voice, setup: buildSessionConfig(voice) });
   } catch (error) {
     console.error("Gemini token service unavailable", error instanceof Error ? error.name : "unknown");
     return res.status(502).json({ error: "Gemini token service is unavailable. Try again." });

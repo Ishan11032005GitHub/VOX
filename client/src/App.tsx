@@ -3,7 +3,8 @@ import { AudioLines, ExternalLink, Globe, Newspaper, Mic, MicOff, PhoneOff, Refr
 import { AudioOrb } from "./components/AudioOrb";
 import { Transcript } from "./components/Transcript";
 import { useBrowserAgent } from "./hooks/useBrowserAgent";
-import { useRealtimeSession } from "./hooks/useRealtimeSession";
+import { useRealtimeSession, VOICES } from "./hooks/useRealtimeSession";
+import type { VoiceName } from "./hooks/useRealtimeSession";
 import type { AgentState } from "./types";
 import "./browserAgent.css";
 
@@ -93,6 +94,17 @@ export default function App() {
     {showSettings && <div className="sheet-backdrop" onClick={() => setShowSettings(false)}>
       <section className="sheet" role="dialog" aria-modal="true" aria-label="Settings" onClick={(event) => event.stopPropagation()}>
         <div className="sheet-head"><h2>Settings</h2><button className="icon-btn" onClick={() => setShowSettings(false)} aria-label="Close"><X size={18}/></button></div>
+        <section className="voice-picker" aria-label="Voice">
+          <div className="voice-head"><span>Voice</span>
+            <div className="segmented" role="radiogroup" aria-label="Voice gender">
+              {(["male", "female"] as const).map((gender) => <button key={gender} role="radio" aria-checked={VOICES[session.voice].gender === gender} className={VOICES[session.voice].gender === gender ? "on" : ""} onClick={() => { if (VOICES[session.voice].gender !== gender) session.setVoice(gender === "male" ? "Charon" : "Sulafat"); }}>{gender === "male" ? "Male" : "Female"}</button>)}
+            </div>
+          </div>
+          <div className="voice-grid">
+            {(Object.keys(VOICES) as VoiceName[]).filter((name) => VOICES[name].gender === VOICES[session.voice].gender).map((name) => <button key={name} className={`voice-chip ${session.voice === name ? "on" : ""}`} aria-pressed={session.voice === name} onClick={() => session.setVoice(name)}><strong>{name}</strong><span>{VOICES[name].style}</span></button>)}
+          </div>
+          {active && <small className="fine">Switching voices reconnects for a moment and keeps the conversation.</small>}
+        </section>
         <section className={`browser-agent-card ${browser.enabled ? "browser-agent-on" : ""}`} aria-label="Browser agent">
           <div className="browser-agent-heading"><span><Globe size={14}/> Browser agent</span><span>{browser.enabled ? "Enabled" : "Off"}</span></div>
           <p>{browser.status.connected ? `Authorized tab: ${browser.status.title || browser.status.origin}` : browser.status.message}</p>

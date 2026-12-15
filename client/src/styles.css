@@ -105,3 +105,13 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--violet);outline
 .link-open{display:flex;align-items:center;gap:8px;min-height:40px;padding:0 14px;border-radius:10px;background:linear-gradient(110deg,#8b82ff,#5b83e7);color:#fff;font-weight:700;font-size:13px;text-decoration:none;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:0}
 @keyframes pop{from{opacity:0;transform:scale(.96)}}
 @media (max-width:820px){.link-card{flex-basis:100%}.link-open{flex:1}}
+
+.voice-picker{display:flex;flex-direction:column;gap:10px;padding:12px;border:1px solid var(--line);border-radius:12px;background:rgba(255,255,255,.025)}
+.voice-head{display:flex;align-items:center;justify-content:space-between;font-size:12px;font-weight:700;color:#cdd1e0}
+.segmented{display:flex;padding:3px;border-radius:10px;background:#0b0e18;border:1px solid var(--line)}
+.segmented button{border:0;background:transparent;color:var(--muted);font-size:12px;font-weight:600;padding:6px 14px;border-radius:7px}
+.segmented button.on{background:var(--violet);color:#fff}
+.voice-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.voice-chip{display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:9px 11px;border-radius:10px;border:1px solid var(--line);background:var(--panel-2);text-align:left}
+.voice-chip strong{font-size:13px}.voice-chip span{font-size:11px;color:var(--muted)}
+.voice-chip.on{border-color:var(--violet);background:rgba(139,130,255,.14)}

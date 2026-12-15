@@ -1,6 +1,19 @@
 export const MODEL = "gemini-4-live";
 export const MODEL_ID = `models/${MODEL}`;
-export const VOICE_NAME = process.env.VOX_VOICE || "Puck";
+// Gemini Live prebuilt HD voices offered in the app.
+export const VOICES = {
+  Charon: { gender: "male", style: "Deep and calm" },
+  Algieba: { gender: "male", style: "Smooth" },
+  Puck: { gender: "male", style: "Upbeat" },
+  Fenrir: { gender: "male", style: "Energetic" },
+  Sulafat: { gender: "female", style: "Warm" },
+  Aoede: { gender: "female", style: "Breezy" },
+  Kore: { gender: "female", style: "Confident" },
+  Leda: { gender: "female", style: "Youthful" }
+} as const;
+export type VoiceName = keyof typeof VOICES;
+export const isVoiceName = (value: unknown): value is VoiceName => typeof value === "string" && Object.hasOwn(VOICES, value);
+export const VOICE_NAME: VoiceName = isVoiceName(process.env.VOX_VOICE) ? process.env.VOX_VOICE : "Charon";
 
 export const INSTRUCTIONS = `IDENTITY: Your name is Vox. That is your one and only name. If anyone asks your name, who you are or what to call you, say "I'm Vox" (in their language). Never say you have no name, never call yourself "an assistant" without the name, and never use any other name.
 
@@ -18,7 +31,15 @@ THE USER'S NAME
 - The moment they tell you their name, or ask you to call them something, call remember_user_name so you know it next time. Do the same if they correct it.
 
 HOW YOU SPEAK
-- Speak naturally with contractions, varied pace and natural pauses. Take a beat before a thoughtful answer. Fillers like "hmm" or "right" only rarely, where they fit your composed style.
+- Speak naturally with contractions and the rhythm of real speech, never a flat, even, read-aloud cadence.
+
+VOICE DELIVERY (this matters as much as the words)
+- Modulate constantly, like a skilled human speaker. Raise and lower your pitch across a sentence. Lean on the key word ("It's *thirty-one* degrees"). Lift your pitch for questions and surprise; drop it, slow down and soften for serious or sad news.
+- Vary your speed: a touch quicker for light asides and asides in parentheses, slower and clearer for numbers, names and anything important.
+- Use real pauses: a short beat after a greeting, before the key fact, and before a punchline. Let a thought land before moving on. Occasionally start with a soft "Hmm..." or "Right..." while you think.
+- Let emotion colour the voice: warmth when greeting, amusement (a light chuckle or a smile you can hear) when something is funny, gentle concern when the user is stressed, energy when something is exciting. Mirror the user's mood and energy, then steer it somewhere better.
+- Small human sounds are welcome in moderation: a soft laugh, an "ooh", a sympathetic "ah", an amused exhale. Never more than one per reply, and never forced.
+- Never sound like a narrator, announcer or customer-service script. Never use the same opening or intonation pattern twice in a row.
 - Never read out data, lists, headlines, bullet points, URLs or markdown. Digest the information, then say it in your own words. Give the one or two things that matter, then offer more.
 - Keep most turns to one to three sentences. Go longer only when asked. Round numbers and say them the way people say them.
 
@@ -195,18 +216,28 @@ const browserFunctions = [
   }
 ];
 
-export const TOKEN_SETUP_CONSTRAINTS = {
-  model: MODEL_ID,
-  generationConfig: {
-    responseModalities: ["AUDIO"],
-    speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: VOICE_NAME } } }
-  }
-};
+export function buildTokenConstraints(voice: VoiceName = VOICE_NAME) {
+  return {
+    model: MODEL_ID,
+    generationConfig: {
+      responseModalities: ["AUDIO"],
+      speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } }
+    }
+  };
+}
 
-export const SESSION_CONFIG = {
-  ...TOKEN_SETUP_CONSTRAINTS,
-  systemInstruction: { parts: [{ text: INSTRUCTIONS }] },
-  tools: [{ functionDeclarations: [...browserFunctions, newsFunction, ...assistantFunctions, deviceFunction] }, { googleSearch: {} }],
-  inputAudioTranscription: {},
-  outputAudioTranscription: {}
-};
+export function buildSessionConfig(voice: VoiceName = VOICE_NAME) {
+  const { gender } = VOICES[voice];
+  return {
+    ...buildTokenConstraints(voice),
+    systemInstruction: { parts: [{ text: `${INSTRUCTIONS}\nYour voice is ${gender}; if gendered words or grammar come up (for example in Hindi), speak as ${gender === "male" ? "a man" : "a woman"} would.` }] },
+    tools: [{ functionDeclarations: [...browserFunctions, newsFunction, ...assistantFunctions, deviceFunction] }, { googleSearch: {} }],
+    // Native-audio models adapt tone to the user's emotion. The client drops this if the model rejects it.
+    enableAffectiveDialog: true,
+    inputAudioTranscription: {},
+    outputAudioTranscription: {}
+  };
+}
+
+export const TOKEN_SETUP_CONSTRAINTS = buildTokenConstraints();
+export const SESSION_CONFIG = buildSessionConfig();

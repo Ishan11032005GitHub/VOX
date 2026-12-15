@@ -13,6 +13,7 @@ type SessionSetup = {
   inputAudioTranscription?: Record<string, never>;
   outputAudioTranscription?: Record<string, never>;
   tools?: Array<Record<string, unknown>>;
+  enableAffectiveDialog?: boolean;
 };
 
 type TokenResponse = {
@@ -51,6 +52,8 @@ type SessionResult = {
   userName: string;
   forgetName: () => void;
   replyLanguage: string;
+  voice: VoiceName;
+  setVoice: (voice: VoiceName) => void;
   pendingLink: { url: string; label: string } | null;
   clearLink: () => void;
   setLiveNews: (on: boolean) => void;
@@ -86,6 +89,19 @@ function describeNow(date = new Date()) {
 const NEWS_KEY = "vox.liveNews";
 const readLiveNews = () => { try { return localStorage.getItem(NEWS_KEY) !== "off"; } catch { return true; } };
 
+export const VOICES = {
+  Charon: { gender: "male", style: "Deep and calm" },
+  Algieba: { gender: "male", style: "Smooth" },
+  Puck: { gender: "male", style: "Upbeat" },
+  Fenrir: { gender: "male", style: "Energetic" },
+  Sulafat: { gender: "female", style: "Warm" },
+  Aoede: { gender: "female", style: "Breezy" },
+  Kore: { gender: "female", style: "Confident" },
+  Leda: { gender: "female", style: "Youthful" }
+} as const;
+export type VoiceName = keyof typeof VOICES;
+const VOICE_KEY = "vox.voice";
+const AFFECTIVE_KEY = "vox.noAffective";
 const NAME_KEY = "vox.userName";
 const LANGUAGE_KEY = "vox.language";
 const readStored = (key: string, fallback: string) => { try { return localStorage.getItem(key) ?? fallback; } catch { return fallback; } };
@@ -210,6 +226,11 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
   const [replyLanguage, setReplyLanguage] = useState(languageRef.current);
   const [pendingLink, setPendingLink] = useState<{ url: string; label: string } | null>(null);
   const linkTimerRef = useRef<number | null>(null);
+  const storedVoice = readStored(VOICE_KEY, "Charon");
+  const voiceRef = useRef<VoiceName>(Object.hasOwn(VOICES, storedVoice) ? storedVoice as VoiceName : "Charon");
+  const [voice, setVoiceState] = useState<VoiceName>(voiceRef.current);
+  const affectiveOffRef = useRef(readStored(AFFECTIVE_KEY, "") === "1");
+  const usedAffectiveRef = useRef(false);
   const timersRef = useRef(new Map<number, { label: string; endsAt: number }>());
   const lastActivityRef = useRef(Date.now());
   const idleNudgesRef = useRef(0);
@@ -435,7 +456,7 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
       const tokenResponse = await fetch("/api/realtime/token", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ eligibilityConfirmed: true })
+        body: JSON.stringify({ eligibilityConfirmed: true, voice: voiceRef.current })
       });
       const tokenPayload = await tokenResponse.json().catch((): TokenResponse => ({}));
       if (!mountedRef.current || attemptId !== sessionIdRef.current) return;
@@ -452,6 +473,8 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
       }
 
       const setup = structuredClone(tokenPayload.setup) as SessionSetup;
+      if (affectiveOffRef.current) delete setup.enableAffectiveDialog;
+      usedAffectiveRef.current = setup.enableAffectiveDialog === true;
       const isRestore = restoreContextRef.current;
       const userName = userNameRef.current;
       if (setup.systemInstruction?.parts[0]) {
@@ -580,6 +603,19 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
         lastActivityRef.current = Date.now();
       };
 
+      // If the model rejects affective dialog during setup, remember that and reconnect without it.
+      const retryWithoutAffective = () => {
+        if (!usedAffectiveRef.current || socketReadyRef.current || affectiveOffRef.current) return false;
+        affectiveOffRef.current = true;
+        store(AFFECTIVE_KEY, "1");
+        console.warn("[VOX] Affective dialog not supported by this model; reconnecting without it.");
+        sessionIdRef.current += 1;
+        cleanup();
+        startingRef.current = false;
+        void startRef.current?.();
+        return true;
+      };
+
       socket.onopen = () => {
         if (socketRef.current !== socket) return;
         socket.send(JSON.stringify({ setup }));
@@ -603,6 +639,7 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
           return;
         }
         if (event.error?.message) {
+          if (retryWithoutAffective()) return;
           cleanup();
           startingRef.current = false;
           setState("error");
@@ -720,8 +757,9 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
       socket.onerror = () => {
         if (socketRef.current === socket && mountedRef.current) setError("Gemini Live connection error. Reconnecting…");
       };
-      socket.onclose = () => {
+      socket.onclose = (closeEvent) => {
         if (socketRef.current !== socket || !mountedRef.current) return;
+        if (!socketReadyRef.current && /affective|unknown name|invalid json payload|cannot find field/i.test(closeEvent.reason ?? "") && retryWithoutAffective()) return;
         socketRef.current = null;
         socketReadyRef.current = false;
         startingRef.current = false;
@@ -784,18 +822,31 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
   }, [applyResponseMode]);
 
   // Tools are fixed when a Gemini Live session starts, so switching news mid-call reconnects quietly with context.
-  const setLiveNews = useCallback((on: boolean) => {
-    liveNewsRef.current = on;
-    setLiveNewsState(on);
-    try { localStorage.setItem(NEWS_KEY, on ? "on" : "off"); } catch { /* storage unavailable */ }
+  // Tools and voice are fixed when a Gemini Live session starts, so changing them mid-call reconnects quietly with context.
+  const reconnectWith = useCallback((notice: string) => {
     if (!socketRef.current || !socketReadyRef.current) return;
-    pendingNoticeRef.current = `(The user just turned live news ${on ? "on" : "off"}. Acknowledge it in a few words${on ? " and offer to catch them up on something" : ""}.)`;
+    pendingNoticeRef.current = notice;
     restoreContextRef.current = true;
     sessionIdRef.current += 1;
     cleanup();
     startingRef.current = false;
     void startRef.current?.();
   }, [cleanup]);
+
+  const setLiveNews = useCallback((on: boolean) => {
+    liveNewsRef.current = on;
+    setLiveNewsState(on);
+    store(NEWS_KEY, on ? "on" : "off");
+    reconnectWith(`(The user just turned live news ${on ? "on" : "off"}. Acknowledge it in a few words${on ? " and offer to catch them up on something" : ""}.)`);
+  }, [reconnectWith]);
+
+  const setVoice = useCallback((next: VoiceName) => {
+    if (next === voiceRef.current) return;
+    voiceRef.current = next;
+    setVoiceState(next);
+    store(VOICE_KEY, next);
+    reconnectWith(`(The user just switched your voice to a ${VOICES[next].gender} voice. Say a short, natural line in your new voice, like "How's this?")`);
+  }, [reconnectWith]);
 
   const clearLink = useCallback(() => {
     if (linkTimerRef.current !== null) window.clearTimeout(linkTimerRef.current);
@@ -831,5 +882,5 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
   }, [cleanup]);
   useEffect(() => { startRef.current = start; }, [start]);
 
-  return { state, error, transcript, muted, responseMode, level, diagnostics, startedAt, start, end, toggleMute, toggleResponseMode, interrupt, ambienceOn, toggleAmbience, liveNews, setLiveNews, userName, forgetName, replyLanguage, pendingLink, clearLink };
+  return { state, error, transcript, muted, responseMode, level, diagnostics, startedAt, start, end, toggleMute, toggleResponseMode, interrupt, ambienceOn, toggleAmbience, liveNews, setLiveNews, userName, forgetName, replyLanguage, pendingLink, clearLink, voice, setVoice };
 }

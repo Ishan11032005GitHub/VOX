@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { INSTRUCTIONS, MODEL, MODEL_ID, SESSION_CONFIG, TOKEN_SETUP_CONSTRAINTS } from "../dist/config.js";
+import { INSTRUCTIONS, MODEL, MODEL_ID, SESSION_CONFIG, TOKEN_SETUP_CONSTRAINTS, VOICES, buildSessionConfig, isVoiceName } from "../dist/config.js";
 
 test("Gemini Live session constrains the model and audio response modality", () => {
   assert.equal(MODEL, "gemini-4-live");
@@ -9,7 +9,7 @@ test("Gemini Live session constrains the model and audio response modality", () 
     model: MODEL_ID,
     generationConfig: {
       responseModalities: ["AUDIO"],
-      speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: "Puck" } } }
+      speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: "Charon" } } }
     }
   });
   assert.equal(SESSION_CONFIG.model, MODEL_ID);
@@ -25,7 +25,7 @@ test("voice instructions disclose AI identity and support code-switching", () =>
   assert.match(INSTRUCTIONS, /Hindi and Hinglish/i);
   assert.match(INSTRUCTIONS, /set_reply_language/);
   assert.match(INSTRUCTIONS, /ask for it out loud/);
-  assert.deepEqual(SESSION_CONFIG.systemInstruction, { parts: [{ text: INSTRUCTIONS }] });
+  assert.ok(SESSION_CONFIG.systemInstruction.parts[0].text.startsWith(INSTRUCTIONS));
 });
 
 test("browser tools are bounded and require confirmation for form submission", () => {
@@ -62,4 +62,16 @@ test("prompt covers stopping and per-language accents", () => {
   assert.match(INSTRUCTIONS, /American \(US\) accent/);
   assert.match(INSTRUCTIONS, /Indian accent/);
   assert.match(INSTRUCTIONS, /stop at once/);
+});
+
+test("male and female voices are selectable and validated", () => {
+  const genders = new Set(Object.values(VOICES).map((v) => v.gender));
+  assert.deepEqual([...genders].sort(), ["female", "male"]);
+  assert.equal(isVoiceName("Aoede"), true);
+  assert.equal(isVoiceName("constructor"), false);
+  const female = buildSessionConfig("Aoede");
+  assert.equal(female.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName, "Aoede");
+  assert.match(female.systemInstruction.parts[0].text, /Your voice is female/);
+  assert.equal(SESSION_CONFIG.enableAffectiveDialog, true);
+  assert.match(INSTRUCTIONS, /VOICE DELIVERY/);
 });
