@@ -145,7 +145,10 @@ async function fetchNews(args: unknown) {
   if (typeof input.country === "string") params.set("country", input.country);
   const response = await fetch(`/api/news?${params}`, { signal: AbortSignal.timeout(10_000) });
   const payload = await response.json().catch(() => ({}));
-  if (!response.ok) return { error: typeof payload.error === "string" ? payload.error : "The news feed is unavailable." };
+  if (!response.ok) {
+    console.error("[VOX] news feed failed", response.status, payload);
+    return { error: "The live news feed could not be reached. Use Google Search for this instead." };
+  }
   return payload;
 }
 

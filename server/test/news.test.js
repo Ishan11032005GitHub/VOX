@@ -21,3 +21,8 @@ test("weather helpers clean input and describe codes", () => {
   assert.equal(describeWeatherCode(95), "thunderstorm");
   assert.equal(describeWeatherCode(1234), "unknown conditions");
 });
+
+test("parses Bing-style RSS with News:Source", () => {
+  const xml = `<rss><channel><item><title>BCCI names squad</title><link>https://www.bing.com/x</link><pubDate>Tue, 15 Dec 2026 12:00:00 GMT</pubDate><News:Source>The Hindu</News:Source></item></channel></rss>`;
+  assert.deepEqual(parseNewsRss(xml), [{ title: "BCCI names squad", source: "The Hindu", published: "2026-12-15T12:00:00.000Z" }]);
+});

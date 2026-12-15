@@ -31,7 +31,7 @@ app.get("/api/news", newsLimiter, async (req, res) => {
     return res.json(await fetchLatestNews({ query: req.query.q, language: req.query.lang, country: req.query.country }));
   } catch (error) {
     console.error("News feed unavailable", error instanceof Error ? error.message : "unknown");
-    return res.status(502).json({ error: "The news feed is unavailable right now." });
+    return res.status(502).json({ error: "The news feed is unavailable right now.", detail: error instanceof Error ? error.message : undefined });
   }
 });
 

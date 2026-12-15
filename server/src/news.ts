@@ -17,7 +17,10 @@ export function parseNewsRss(xml: string, limit = 8): NewsItem[] {
   const items: NewsItem[] = [];
   for (const match of xml.matchAll(/<item>([\s\S]*?)<\/item>/g)) {
     const block = match[1];
-    const source = tag(block, "source");
+    const link = tag(block, "link");
+    let host = "";
+    try { host = new URL(link).hostname.replace(/^www\./, ""); } catch { /* no link */ }
+    const source = tag(block, "source") || tag(block, "News:Source") || (host && !host.endsWith("bing.com") ? host : "");
     let title = tag(block, "title");
     if (source && title.endsWith(` - ${source}`)) title = title.slice(0, -(source.length + 3));
     const date = new Date(tag(block, "pubDate"));
@@ -34,19 +37,50 @@ export function cleanNewsParams(input: { query?: unknown; language?: unknown; co
   return { query, language, country };
 }
 
-export async function fetchLatestNews(input: { query?: unknown; language?: unknown; country?: unknown }): Promise<NewsResult> {
+const BROWSER_HEADERS = {
+  "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36",
+  "Accept": "application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
+  "Accept-Language": "en-IN,en;q=0.9"
+};
+
+const CRICKET = /\b(cricket|bcci|ipl|test match|odi|t20|rohit|kohli|gill|agarkar|gambhir|bumrah|selector|team india|world cup)\b/i;
+
+function feedUrls(query: string, language: string, country: string): Array<{ name: string; url: string }> {
+  const locale = `hl=${language}-${country}&gl=${country}&ceid=${country}:${language}`;
+  const urls = query
+    ? [
+        { name: "Google News", url: `https://news.google.com/rss/search?q=${encodeURIComponent(`${query} when:3d`)}&${locale}` },
+        { name: "Bing News", url: `https://www.bing.com/news/search?q=${encodeURIComponent(query)}&format=rss&setlang=${language}&cc=${country}` }
+      ]
+    : [
+        { name: "Google News", url: `https://news.google.com/rss?${locale}` },
+        { name: "Bing News", url: `https://www.bing.com/news/search?q=${encodeURIComponent(country === "IN" ? "India top news" : "top news")}&format=rss&setlang=${language}&cc=${country}` }
+      ];
+  if (CRICKET.test(query)) urls.push({ name: "ESPNcricinfo", url: "https://www.espncricinfo.com/rss/content/story/feeds/0.xml" });
+  return urls;
+}
+
+/** Tries several public news feeds in turn and returns the first that has items. */
+export async function fetchLatestNews(input: { query?: unknown; language?: unknown; country?: unknown }): Promise<NewsResult & { feed?: string }> {
   const { query, language, country } = cleanNewsParams(input);
   const key = `${query}|${language}|${country}`;
   const hit = cache.get(key);
   if (hit && Date.now() - hit.at < CACHE_MS) return hit.result;
-  const locale = `hl=${language}-${country}&gl=${country}&ceid=${country}:${language}`;
-  const url = query
-    ? `https://news.google.com/rss/search?q=${encodeURIComponent(`${query} when:3d`)}&${locale}`
-    : `https://news.google.com/rss?${locale}`;
-  const response = await fetch(url, { headers: { "User-Agent": "VoxNews/1.0" }, signal: AbortSignal.timeout(8_000) });
-  if (!response.ok) throw new Error(`News feed returned ${response.status}`);
-  const result: NewsResult = { fetchedAt: new Date().toISOString(), query: query || null, items: parseNewsRss(await response.text()) };
-  cache.set(key, { at: Date.now(), result });
-  if (cache.size > 200) cache.delete(cache.keys().next().value!);
-  return result;
+  const failures: string[] = [];
+  for (const feed of feedUrls(query, language, country)) {
+    try {
+      const response = await fetch(feed.url, { headers: BROWSER_HEADERS, redirect: "follow", signal: AbortSignal.timeout(7_000) });
+      if (!response.ok) { failures.push(`${feed.name}: HTTP ${response.status}`); continue; }
+      const items = parseNewsRss(await response.text());
+      if (!items.length) { failures.push(`${feed.name}: no items`); continue; }
+      const result = { fetchedAt: new Date().toISOString(), query: query || null, feed: feed.name, items };
+      cache.set(key, { at: Date.now(), result });
+      if (cache.size > 200) cache.delete(cache.keys().next().value!);
+      return result;
+    } catch (error) {
+      failures.push(`${feed.name}: ${error instanceof Error ? error.name : "error"}`);
+    }
+  }
+  console.error("All news feeds failed", failures.join("; "));
+  throw new Error(`All news feeds failed (${failures.join("; ")})`);
 }
