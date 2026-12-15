@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AudioLines, Globe, Newspaper, Mic, MicOff, PhoneOff, RefreshCw, Settings2, Square, Volume2, VolumeX, Waves, X } from "lucide-react";
+import { AudioLines, ExternalLink, Globe, Newspaper, Mic, MicOff, PhoneOff, RefreshCw, Settings2, Square, Volume2, VolumeX, Waves, X } from "lucide-react";
 import { AudioOrb } from "./components/AudioOrb";
 import { Transcript } from "./components/Transcript";
 import { useBrowserAgent } from "./hooks/useBrowserAgent";
@@ -66,6 +66,10 @@ export default function App() {
           <h1>{stateLabel}</h1>
           <p>{hint}</p>
         </div>
+        {session.pendingLink && <div className="link-card" role="status">
+        <a className="link-open" href={session.pendingLink.url} target="_blank" rel="noopener noreferrer" onClick={() => window.setTimeout(session.clearLink, 300)}><ExternalLink size={16}/>{session.pendingLink.label}</a>
+        <button className="icon-btn" onClick={session.clearLink} aria-label="Dismiss"><X size={16}/></button>
+      </div>}
         {session.error && <div className="error" role="alert"><X size={14}/><span>{session.error}</span></div>}
       </section>
 

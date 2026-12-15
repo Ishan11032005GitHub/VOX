@@ -42,7 +42,8 @@ test("browser tools are bounded and require confirmation for form submission", (
     "set_timer",
     "cancel_timers",
     "remember_user_name",
-    "set_reply_language"
+    "set_reply_language",
+    "open_on_device"
   ]);
   assert.ok(declarations.every((tool) => tool.behavior === "BLOCKING"));
   assert.match(declarations.find(({ name }) => name === "browser_submit_form").description, /explicit confirmation/i);
@@ -51,6 +52,7 @@ test("browser tools are bounded and require confirmation for form submission", (
 
 test("Vox knows its name, uses Google Search for news and stays honest about being an AI", () => {
   assert.match(INSTRUCTIONS, /Your name is Vox/);
+  assert.match(INSTRUCTIONS, /Never say you have no name/);
   assert.deepEqual(SESSION_CONFIG.tools[1], { googleSearch: {} });
   assert.match(INSTRUCTIONS, /search first/i);
   assert.match(INSTRUCTIONS, /Never claim to be a person/);

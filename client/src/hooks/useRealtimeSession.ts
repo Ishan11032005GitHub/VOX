@@ -3,6 +3,7 @@ import type { AgentState, Diagnostics, TranscriptEntry } from "../types";
 import { detectResponseModeCommand, detectStopCommand } from "../responseMode.mjs";
 import type { ResponseMode } from "../responseMode.mjs";
 import { cleanUserName, createAmbience, MicNoiseGate } from "../audioFx";
+import { buildDeviceLink } from "../deviceActions.mjs";
 import type { Ambience } from "../audioFx";
 
 type SessionSetup = {
@@ -50,6 +51,8 @@ type SessionResult = {
   userName: string;
   forgetName: () => void;
   replyLanguage: string;
+  pendingLink: { url: string; label: string } | null;
+  clearLink: () => void;
   setLiveNews: (on: boolean) => void;
   toggleAmbience: () => void;
   end: () => void;
@@ -66,8 +69,20 @@ const emptyDiagnostics: Diagnostics = { connection: "Offline", startedAt: null }
 const makeId = () => globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
 const INPUT_RATE = 16_000;
 const OUTPUT_RATE = 24_000;
-const IDLE_NUDGE_MS = 14_000;
-const MAX_IDLE_NUDGES = 2;
+// Follow-ups when the user goes quiet: after 9 s, then 15 s later, then 25 s later.
+const IDLE_NUDGE_DELAYS = [9_000, 15_000, 25_000];
+const IDLE_NUDGES = [
+  "(The user hasn't answered for a few seconds. Follow up naturally in one short line: gently re-ask or rephrase what you last asked, or offer a relevant thought. Don't mention the silence.)",
+  "(Still no answer. Check in briefly and warmly, by name if you know it, e.g. ask if they're still there. One short line.)",
+  "(Still quiet. Say in one short line that you'll be right here whenever they need you.)"
+];
+
+function describeNow(date = new Date()) {
+  const hour = date.getHours();
+  const part = hour < 5 ? "night" : hour < 12 ? "morning" : hour < 17 ? "afternoon" : hour < 21 ? "evening" : "night";
+  const when = new Intl.DateTimeFormat("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "numeric", minute: "2-digit", hour12: true }).format(date);
+  return `${when} (${part}), time zone ${Intl.DateTimeFormat().resolvedOptions().timeZone}`;
+}
 const NEWS_KEY = "vox.liveNews";
 const readLiveNews = () => { try { return localStorage.getItem(NEWS_KEY) !== "off"; } catch { return true; } };
 
@@ -193,6 +208,8 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
   const [userName, setUserName] = useState(userNameRef.current);
   const languageRef = useRef(cleanLanguage(readStored(LANGUAGE_KEY, "auto")));
   const [replyLanguage, setReplyLanguage] = useState(languageRef.current);
+  const [pendingLink, setPendingLink] = useState<{ url: string; label: string } | null>(null);
+  const linkTimerRef = useRef<number | null>(null);
   const timersRef = useRef(new Map<number, { label: string; endsAt: number }>());
   const lastActivityRef = useRef(Date.now());
   const idleNudgesRef = useRef(0);
@@ -348,6 +365,21 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
       }
       return { ok: true, cancelled };
     }
+    if (name === "open_on_device") {
+      const link = buildDeviceLink(args);
+      if ("error" in link) return link;
+      // Browsers only allow pop-ups and app links from a tap. Try directly; otherwise show a one-tap button.
+      let opened = false;
+      if (/^https?:/.test(link.url)) {
+        try { const win = window.open(link.url, "_blank"); if (win) { win.opener = null; opened = true; } } catch { opened = false; }
+      }
+      if (!opened) {
+        setPendingLink(link);
+        if (linkTimerRef.current !== null) window.clearTimeout(linkTimerRef.current);
+        linkTimerRef.current = window.setTimeout(() => setPendingLink(null), 90_000);
+      }
+      return { ok: true, label: link.label, opened, note: opened ? "Opened in a new tab or the app." : "A button is on screen; ask the user to tap it." };
+    }
     if (name === "remember_user_name") {
       const clean = cleanUserName(typeof input.name === "string" ? input.name : "");
       if (!clean) return { error: "That name could not be saved." };
@@ -431,7 +463,7 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
           : `\nREPLY LANGUAGE: ${languageRef.current}, as the user requested. Reply only in ${languageRef.current} until they ask for another language.`;
         const timers = [...timersRef.current.values()].map((t) => `${t.label} (${Math.max(0, Math.round((t.endsAt - Date.now()) / 1000))}s left)`);
         if (timers.length) setup.systemInstruction.parts[0].text += `\nRunning timers: ${timers.join("; ")}.`;
-        setup.systemInstruction.parts[0].text += `\nCurrent date and time for the user: ${new Date().toString()}.`;
+        setup.systemInstruction.parts[0].text += `\nUSER'S LOCAL TIME: ${describeNow()}. Use this for greetings like good morning or good evening.`;
         setup.systemInstruction.parts[0].text += liveNewsRef.current
           ? "\nLIVE NEWS: ON. Use get_latest_news and Google Search for anything recent."
           : "\nLIVE NEWS: OFF. You have no internet access right now. For recent events, say so briefly, give what you know with a clear 'as far as I know', and mention they can turn on Live news with the news button.";
@@ -599,8 +631,8 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
           if (!isRestore) {
             // Vox speaks first: greet the user and open the conversation.
             const opener = userName
-              ? `(Session started. Greet ${userName} in your own composed, witty style, mention one small useful thing if it fits (like the time of day), and ask what they need. One or two short sentences.)`
-              : "(Session started. You don't know who this is yet. Greet them, introduce yourself as Vox in a few words, and ask what you should call them. One or two short sentences.)";
+              ? `(Session started. You are Vox. Greet ${userName} in your own composed, witty style, mention one small useful thing if it fits (like the time of day), and ask what they need. One or two short sentences.)`
+              : "(Session started. You are Vox. You don't know who this is yet. Greet them, introduce yourself as Vox in a few words, and ask what you should call them. One or two short sentences.)";
             socket.send(JSON.stringify({ clientContent: { turns: [{ role: "user", parts: [{ text: opener }] }], turnComplete: true } }));
             setState("thinking");
           }
@@ -609,15 +641,14 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
             // If the user goes quiet, Vox keeps the conversation alive (at most twice in a row).
             if (socketRef.current !== socket || !socketReadyRef.current || socket.readyState !== WebSocket.OPEN) return;
             if (mutedRef.current || stateRef.current !== "listening" || playbackSourcesRef.current.size > 0) return;
-            if (transcriptBuffersRef.current.user || idleNudgesRef.current >= MAX_IDLE_NUDGES) return;
-            if (Date.now() - lastActivityRef.current < IDLE_NUDGE_MS) return;
+            if (idleNudgesRef.current >= IDLE_NUDGES.length) return;
+            if (Date.now() - lastActivityRef.current < IDLE_NUDGE_DELAYS[idleNudgesRef.current]) return;
             idleNudgesRef.current += 1;
+            finalizeTranscript("user");
             lastActivityRef.current = Date.now();
-            const nudge = idleNudgesRef.current === 1
-              ? "(The user has been quiet for a bit. Keep the conversation going naturally in one short line: a related thought, a light follow-up, or a gentle check-in. Don't mention that they were quiet.)"
-              : "(Still quiet. Briefly and warmly say you're around whenever they want to pick it up again. One short sentence.)";
+            const nudge = IDLE_NUDGES[idleNudgesRef.current - 1];
             socket.send(JSON.stringify({ clientContent: { turns: [{ role: "user", parts: [{ text: nudge }] }], turnComplete: true } }));
-          }, 2_000);
+          }, 1_000);
         }
         if (event.toolCall?.functionCalls?.length) {
           setState("thinking");
@@ -647,8 +678,10 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
         const content = event.serverContent;
         if (!content) return;
         if (content.inputTranscription?.text) {
-          lastActivityRef.current = Date.now();
-          idleNudgesRef.current = 0;
+          if (/[\p{L}\p{N}]/u.test(content.inputTranscription.text)) {
+            lastActivityRef.current = Date.now();
+            idleNudgesRef.current = 0;
+          }
           appendTranscript("user", content.inputTranscription.text);
           const currentUserText = transcriptBuffersRef.current.user?.text ?? content.inputTranscription.text;
           if (detectStopCommand(currentUserText) && (playbackSourcesRef.current.size > 0 || stateRef.current === "speaking")) {
@@ -764,6 +797,12 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
     void startRef.current?.();
   }, [cleanup]);
 
+  const clearLink = useCallback(() => {
+    if (linkTimerRef.current !== null) window.clearTimeout(linkTimerRef.current);
+    linkTimerRef.current = null;
+    setPendingLink(null);
+  }, []);
+
   const forgetName = useCallback(() => {
     userNameRef.current = ""; setUserName(""); store(NAME_KEY, null);
   }, []);
@@ -792,5 +831,5 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
   }, [cleanup]);
   useEffect(() => { startRef.current = start; }, [start]);
 
-  return { state, error, transcript, muted, responseMode, level, diagnostics, startedAt, start, end, toggleMute, toggleResponseMode, interrupt, ambienceOn, toggleAmbience, liveNews, setLiveNews, userName, forgetName, replyLanguage };
+  return { state, error, transcript, muted, responseMode, level, diagnostics, startedAt, start, end, toggleMute, toggleResponseMode, interrupt, ambienceOn, toggleAmbience, liveNews, setLiveNews, userName, forgetName, replyLanguage, pendingLink, clearLink };
 }

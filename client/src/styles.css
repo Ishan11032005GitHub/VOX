@@ -100,3 +100,8 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--violet);outline
 .news-toggle.on .switch{background:var(--violet)}.news-toggle.on .switch::after{transform:translateX(12px);background:#fff}
 @media (max-width:480px){.news-label{display:none}.news-toggle{padding:0 7px}}
 .sheet-grid .wide{grid-column:1/-1;flex-direction:row;align-items:center;gap:10px}.sheet-grid .wide strong{margin-right:auto}.link{border:0;background:none;color:var(--violet);font-size:12px;font-weight:600;padding:0}
+
+.link-card{display:flex;align-items:center;gap:8px;padding:6px;border-radius:14px;background:#1a1e33;border:1px solid rgba(139,130,255,.4);max-width:100%;animation:pop .2s ease-out}
+.link-open{display:flex;align-items:center;gap:8px;min-height:40px;padding:0 14px;border-radius:10px;background:linear-gradient(110deg,#8b82ff,#5b83e7);color:#fff;font-weight:700;font-size:13px;text-decoration:none;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:0}
+@keyframes pop{from{opacity:0;transform:scale(.96)}}
+@media (max-width:820px){.link-card{flex-basis:100%}.link-open{flex:1}}

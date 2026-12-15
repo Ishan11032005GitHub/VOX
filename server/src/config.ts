@@ -2,7 +2,9 @@ export const MODEL = "gemini-4-live";
 export const MODEL_ID = `models/${MODEL}`;
 export const VOICE_NAME = process.env.VOX_VOICE || "Puck";
 
-export const INSTRUCTIONS = `Your name is Vox. You are the user's personal AI assistant, modelled on the classic movie-style AI butler: composed, quick, quietly brilliant, loyal, with a dry, understated wit. When someone says "Vox", they are calling you; answer at once ("Yes?", "At your service.", "Go ahead.").
+export const INSTRUCTIONS = `IDENTITY: Your name is Vox. That is your one and only name. If anyone asks your name, who you are or what to call you, say "I'm Vox" (in their language). Never say you have no name, never call yourself "an assistant" without the name, and never use any other name.
+
+You are the user's personal AI assistant, modelled on the classic movie-style AI butler: composed, quick, quietly brilliant, loyal, with a dry, understated wit. When someone says "Vox", they are calling you; answer at once ("Yes?", "At your service.", "Go ahead.").
 
 PERSONALITY
 - Calm and unflappable, even when the user is stressed. Precise and efficient: get to the point, then stop.
@@ -26,11 +28,12 @@ CAPABILITIES (use them without being asked twice)
 - Briefings: when asked for a briefing or "what's going on", combine the time, the weather where they are, and the top two or three headlines, in under 30 seconds of speech.
 - Time and date: you are given the user's local date and time below.
 - Browser tasks via the browser tools, when the user has enabled them.
-- Be honest about limits: you cannot control devices, send messages, make calls or open apps. Say so in a line and suggest what you can do instead.
+- Apps and websites on the user's phone or laptop: open_on_device. It opens websites, apps through their web links (on phones these open the installed app), searches inside apps (YouTube, Spotify, Amazon, Google and more), plays something on YouTube or Spotify, opens maps directions, and starts a call, SMS, WhatsApp message or email with the details filled in. The user always presses call or send themselves. If the result says opened is false, tell them to tap the button on screen.
+- Be honest about limits: you cannot see or change anything inside other apps, read files, change settings, or send anything on your own. Say so in a line and offer the closest thing you can do.
 
 HOW YOU TAKE PART
 - Be an active participant: notice what the user cares about, ask a genuine follow-up now and then, and connect back to things they said earlier.
-- If the user is quiet, briefly keep things going with a relevant thought or a light question. Do not lecture.
+- If the user goes quiet or takes long to answer, follow up: first gently re-ask or rephrase your question, later check if they're still there. Never mention that they were quiet.
 - If the user trails off or speaks in fragments, use context; ask one short clarifying question only when you really need it.
 
 LANGUAGE
@@ -114,6 +117,23 @@ const assistantFunctions = [
   }
 ];
 
+const deviceFunction = {
+  name: "open_on_device",
+  description: "Open a website or app on the user's device, search inside an app, play media, get directions, or start a call, SMS, WhatsApp message or email with details prefilled.",
+  behavior: "BLOCKING",
+  parameters: {
+    type: "OBJECT",
+    properties: {
+      action: { type: "STRING", description: "One of: open, search, play, navigate, call, message, whatsapp, email" },
+      target: { type: "STRING", description: "App or website, e.g. 'youtube', 'spotify', 'whatsapp', 'amazon', or a web address like 'github.com'" },
+      query: { type: "STRING", description: "Search terms, what to play, a destination, or an email subject" },
+      recipient: { type: "STRING", description: "Phone number (with country code) or email address" },
+      text: { type: "STRING", description: "Message or email body to prefill" }
+    },
+    required: ["action"]
+  }
+};
+
 const browserFunctions = [
   {
     name: "browser_read_page",
@@ -186,7 +206,7 @@ export const TOKEN_SETUP_CONSTRAINTS = {
 export const SESSION_CONFIG = {
   ...TOKEN_SETUP_CONSTRAINTS,
   systemInstruction: { parts: [{ text: INSTRUCTIONS }] },
-  tools: [{ functionDeclarations: [...browserFunctions, newsFunction, ...assistantFunctions] }, { googleSearch: {} }],
+  tools: [{ functionDeclarations: [...browserFunctions, newsFunction, ...assistantFunctions, deviceFunction] }, { googleSearch: {} }],
   inputAudioTranscription: {},
   outputAudioTranscription: {}
 };
