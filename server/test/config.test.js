@@ -34,7 +34,8 @@ test("browser tools are bounded and require confirmation for form submission", (
     "browser_search_web",
     "browser_navigate",
     "browser_fill_field",
-    "browser_submit_form"
+    "browser_submit_form",
+    "get_latest_news"
   ]);
   assert.ok(declarations.every((tool) => tool.behavior === "BLOCKING"));
   assert.match(declarations.find(({ name }) => name === "browser_submit_form").description, /explicit confirmation/i);
@@ -46,4 +47,10 @@ test("Vox knows its name, uses Google Search for news and stays honest about bei
   assert.deepEqual(SESSION_CONFIG.tools[1], { googleSearch: {} });
   assert.match(INSTRUCTIONS, /search first/i);
   assert.match(INSTRUCTIONS, /Never claim to be a person/);
+});
+
+test("prompt covers stopping and per-language accents", () => {
+  assert.match(INSTRUCTIONS, /American \(US\) accent/);
+  assert.match(INSTRUCTIONS, /Indian accent/);
+  assert.match(INSTRUCTIONS, /stop at once/);
 });

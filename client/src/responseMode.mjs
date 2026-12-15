@@ -19,3 +19,17 @@ export function detectResponseModeCommand(value) {
   if (textOnlyPatterns.some((pattern) => pattern.test(text))) return "text";
   return null;
 }
+
+const stopPatterns = [
+  /\b(?:stop|wait|hold on|hang on|enough|shut up|be quiet|quiet|pause|one sec(?:ond)?|okay stop|ok stop|that's enough)\b/,
+  /\b(?:ruko|ruk jao|rukiye|ruk ja|bas|bas karo|chup|chup karo|thamo|ek minute)\b/,
+  /(?:रुको|रुक जाओ|बस|चुप|ठहरो|एक मिनट)/
+];
+
+/** True when a short utterance asks Vox to stop talking right now ("stop", "wait", "bas", "ruko"). */
+export function detectStopCommand(value) {
+  const text = value.normalize("NFKC").toLowerCase().replace(/[’]/g, "'").replace(/[^\p{L}\p{M}\s']/gu, " ").trim();
+  if (!text || text.split(/\s+/).length > 5) return false;
+  if (/\b(?:don't|do not|never)\s+stop\b/.test(text)) return false;
+  return stopPatterns.some((pattern) => pattern.test(text));
+}

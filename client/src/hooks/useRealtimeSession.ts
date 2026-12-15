@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AgentState, Diagnostics, TranscriptEntry } from "../types";
-import { detectResponseModeCommand } from "../responseMode.mjs";
+import { detectResponseModeCommand, detectStopCommand } from "../responseMode.mjs";
 import type { ResponseMode } from "../responseMode.mjs";
 import { cleanUserName, createAmbience, MicNoiseGate } from "../audioFx";
 import type { Ambience } from "../audioFx";
@@ -11,6 +11,7 @@ type SessionSetup = {
   systemInstruction?: { parts: Array<{ text: string }> };
   inputAudioTranscription?: Record<string, never>;
   outputAudioTranscription?: Record<string, never>;
+  tools?: Array<Record<string, unknown>>;
 };
 
 type TokenResponse = {
@@ -45,6 +46,8 @@ type SessionResult = {
   startedAt: number | null;
   start: (userName?: string) => Promise<void>;
   ambienceOn: boolean;
+  liveNews: boolean;
+  setLiveNews: (on: boolean) => void;
   toggleAmbience: () => void;
   end: () => void;
   toggleMute: () => void;
@@ -62,6 +65,20 @@ const INPUT_RATE = 16_000;
 const OUTPUT_RATE = 24_000;
 const IDLE_NUDGE_MS = 14_000;
 const MAX_IDLE_NUDGES = 2;
+const NEWS_KEY = "vox.liveNews";
+const readLiveNews = () => { try { return localStorage.getItem(NEWS_KEY) !== "off"; } catch { return true; } };
+
+async function fetchNews(args: unknown) {
+  const input = (args && typeof args === "object" ? args : {}) as Record<string, unknown>;
+  const params = new URLSearchParams();
+  if (typeof input.query === "string" && input.query.trim()) params.set("q", input.query.trim());
+  if (typeof input.language === "string") params.set("lang", input.language);
+  if (typeof input.country === "string") params.set("country", input.country);
+  const response = await fetch(`/api/news?${params}`, { signal: AbortSignal.timeout(10_000) });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) return { error: typeof payload.error === "string" ? payload.error : "The news feed is unavailable." };
+  return payload;
+}
 
 function resampleToPcm16(input: Float32Array, inputRate: number): Int16Array {
   const outputLength = Math.floor(input.length * INPUT_RATE / inputRate);
@@ -140,6 +157,12 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
   const idleTimerRef = useRef<number | null>(null);
   const stateRef = useRef<AgentState>("disconnected");
   const mutedRef = useRef(false);
+  const [liveNews, setLiveNewsState] = useState(readLiveNews);
+  const liveNewsRef = useRef(liveNews);
+  const pendingNoticeRef = useRef<string | null>(null);
+  const outputGainRef = useRef<GainNode | null>(null);
+  const duckTimerRef = useRef<number | null>(null);
+  const speechChunksRef = useRef(0);
   stateRef.current = state;
   mutedRef.current = muted;
   runBrowserToolRef.current = runBrowserTool;
@@ -178,6 +201,8 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
     }
     playbackSourcesRef.current.clear();
     ambienceRef.current?.setSpeaking(false);
+    if (duckTimerRef.current !== null) { window.clearTimeout(duckTimerRef.current); duckTimerRef.current = null; }
+    if (outputGainRef.current && audioContextRef.current) outputGainRef.current.gain.setTargetAtTime(1, audioContextRef.current.currentTime, 0.02);
     nextPlaybackTimeRef.current = audioContextRef.current?.currentTime ?? 0;
   }, []);
 
@@ -219,6 +244,9 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
     stopPlayback();
     analyserRef.current?.disconnect();
     analyserRef.current = null;
+    outputGainRef.current?.disconnect();
+    outputGainRef.current = null;
+    speechChunksRef.current = 0;
     micRef.current?.getTracks().forEach((track) => track.stop());
     micRef.current = null;
     void audioContextRef.current?.close();
@@ -308,6 +336,16 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
           ? `\nThe user's name is ${userName}. Use it naturally now and then, not in every reply.`
           : "\nYou don't know the user's name yet. Ask for it early, then use it naturally.";
         setup.systemInstruction.parts[0].text += `\nCurrent date and time for the user: ${new Date().toString()}.`;
+        setup.systemInstruction.parts[0].text += liveNewsRef.current
+          ? "\nLIVE NEWS: ON. Use get_latest_news and Google Search for anything recent."
+          : "\nLIVE NEWS: OFF. You have no internet access right now. For recent events, say so briefly, give what you know with a clear 'as far as I know', and mention they can turn on Live news with the news button.";
+      }
+      if (!liveNewsRef.current && Array.isArray(setup.tools)) {
+        setup.tools = setup.tools
+          .filter((tool) => !("googleSearch" in tool))
+          .map((tool) => Array.isArray(tool.functionDeclarations)
+            ? { ...tool, functionDeclarations: (tool.functionDeclarations as Array<{ name?: string }>).filter((fn) => fn.name !== "get_latest_news") }
+            : tool);
       }
       if (restoreContextRef.current && setup.systemInstruction?.parts[0]) {
         const context = transcriptRef.current.slice(-12).map((item) => `${item.role === "user" ? "User" : "Assistant"}: ${item.text}`).join("\n");
@@ -333,7 +371,10 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
       const analyser = context.createAnalyser();
       analyser.fftSize = 256;
       analyser.smoothingTimeConstant = 0.82;
-      analyser.connect(context.destination);
+      const outputGain = context.createGain();
+      analyser.connect(outputGain);
+      outputGain.connect(context.destination);
+      outputGainRef.current = outputGain;
       analyserRef.current = analyser;
       const levelData = new Uint8Array(analyser.frequencyBinCount);
       const ambience = createAmbience(context);
@@ -346,6 +387,18 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
         if (!socketReadyRef.current || socket.readyState !== WebSocket.OPEN) return;
         const cleaned = gateRef.current.process(event.inputBuffer.getChannelData(0), context.sampleRate, playbackSourcesRef.current.size > 0);
         const samples = resampleToPcm16(cleaned, context.sampleRate);
+        // Local barge-in: as soon as the user talks over Vox, duck its voice instantly
+        // instead of waiting for the server to notice. Gemini then sends "interrupted" and playback stops.
+        const playing = playbackSourcesRef.current.size > 0;
+        speechChunksRef.current = playing && gateRef.current.speech && !mutedRef.current ? speechChunksRef.current + 1 : 0;
+        if (speechChunksRef.current >= 2 && outputGainRef.current) {
+          outputGainRef.current.gain.setTargetAtTime(0.12, context.currentTime, 0.03);
+          if (duckTimerRef.current !== null) window.clearTimeout(duckTimerRef.current);
+          duckTimerRef.current = window.setTimeout(() => {
+            duckTimerRef.current = null;
+            outputGainRef.current?.gain.setTargetAtTime(1, context.currentTime, 0.15);
+          }, 1_400);
+        }
         if (samples.length) {
           socket.send(JSON.stringify({ realtimeInput: { audio: { data: encodeBase64(samples), mimeType: `audio/pcm;rate=${INPUT_RATE}` } } }));
         }
@@ -443,6 +496,10 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
           setStartedAt(now);
           setDiagnostics({ connection: "Connected", startedAt: now });
           lastActivityRef.current = now;
+          if (isRestore && pendingNoticeRef.current) {
+            socket.send(JSON.stringify({ clientContent: { turns: [{ role: "user", parts: [{ text: pendingNoticeRef.current }] }], turnComplete: true } }));
+          }
+          pendingNoticeRef.current = null;
           if (!isRestore) {
             // Vox speaks first: greet the user and open the conversation.
             const opener = userName
@@ -477,7 +534,9 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
               }
               let result: unknown;
               try {
-                result = await runBrowserToolRef.current(call.name, call.args);
+                result = call.name === "get_latest_news"
+                  ? (liveNewsRef.current ? await fetchNews(call.args) : { error: "Live news is turned off by the user." })
+                  : await runBrowserToolRef.current(call.name, call.args);
               } catch (caught) {
                 result = { error: caught instanceof Error ? caught.message : "The browser action failed." };
               }
@@ -495,11 +554,17 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
           idleNudgesRef.current = 0;
           appendTranscript("user", content.inputTranscription.text);
           const currentUserText = transcriptBuffersRef.current.user?.text ?? content.inputTranscription.text;
+          if (detectStopCommand(currentUserText) && (playbackSourcesRef.current.size > 0 || stateRef.current === "speaking")) {
+            // "Stop" / "ruko" / "bas": cut the voice immediately and drop the rest of that reply.
+            ignoreOutputRef.current = true;
+            stopPlayback();
+            finalizeTranscript("assistant");
+          }
           const modeCommand = detectResponseModeCommand(currentUserText);
           if (modeCommand && modeCommand !== responseModeRef.current) applyResponseMode(modeCommand);
           if (responseModeRef.current === "voice") setState("thinking");
         }
-        if (content.outputTranscription?.text) {
+        if (content.outputTranscription?.text && !ignoreOutputRef.current) {
           appendTranscript("assistant", content.outputTranscription.text);
           if (!ignoreOutputRef.current) setState("speaking");
         }
@@ -588,6 +653,20 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
     applyResponseMode(responseModeRef.current === "voice" ? "text" : "voice");
   }, [applyResponseMode]);
 
+  // Tools are fixed when a Gemini Live session starts, so switching news mid-call reconnects quietly with context.
+  const setLiveNews = useCallback((on: boolean) => {
+    liveNewsRef.current = on;
+    setLiveNewsState(on);
+    try { localStorage.setItem(NEWS_KEY, on ? "on" : "off"); } catch { /* storage unavailable */ }
+    if (!socketRef.current || !socketReadyRef.current) return;
+    pendingNoticeRef.current = `(The user just turned live news ${on ? "on" : "off"}. Acknowledge it in a few words${on ? " and offer to catch them up on something" : ""}.)`;
+    restoreContextRef.current = true;
+    sessionIdRef.current += 1;
+    cleanup();
+    startingRef.current = false;
+    void startRef.current?.();
+  }, [cleanup]);
+
   const toggleAmbience = useCallback(() => {
     const next = !ambienceOnRef.current;
     ambienceOnRef.current = next;
@@ -612,5 +691,5 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
   }, [cleanup]);
   useEffect(() => { startRef.current = start; }, [start]);
 
-  return { state, error, transcript, muted, responseMode, level, diagnostics, startedAt, start, end, toggleMute, toggleResponseMode, interrupt, ambienceOn, toggleAmbience };
+  return { state, error, transcript, muted, responseMode, level, diagnostics, startedAt, start, end, toggleMute, toggleResponseMode, interrupt, ambienceOn, toggleAmbience, liveNews, setLiveNews };
 }

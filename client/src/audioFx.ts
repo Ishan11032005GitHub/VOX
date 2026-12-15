@@ -81,6 +81,8 @@ export class MicNoiseGate {
   private hold = 0;
   private prevIn = 0;
   private prevOut = 0;
+  /** True when the last chunk looked like the user speaking (above the current gate threshold). */
+  speech = false;
 
   process(samples: Float32Array, sampleRate: number, playbackActive: boolean): Float32Array {
     const output = new Float32Array(samples.length);
@@ -96,8 +98,9 @@ export class MicNoiseGate {
     // Floor falls quickly to quiet levels and rises slowly, so speech does not drag it up.
     this.floor = rms < this.floor ? this.floor * 0.7 + rms * 0.3 : this.floor * 1.015;
     this.floor = Math.min(Math.max(this.floor, 0.0008), 0.05);
-    const threshold = playbackActive ? Math.max(this.floor * 7, 0.035) : Math.max(this.floor * 2.8, 0.008);
-    if (rms > threshold) this.hold = playbackActive ? 2 : 5; else if (this.hold > 0) this.hold -= 1;
+    const threshold = playbackActive ? Math.max(this.floor * 5, 0.025) : Math.max(this.floor * 2.8, 0.008);
+    this.speech = rms > threshold;
+    if (this.speech) this.hold = playbackActive ? 2 : 5; else if (this.hold > 0) this.hold -= 1;
     const target = this.hold > 0 ? 1 : (playbackActive ? 0.02 : 0.08);
     const start = this.gain;
     // Open fast (~10 ms) so word onsets survive; close smoothly over the whole chunk.
@@ -107,7 +110,7 @@ export class MicNoiseGate {
     return output;
   }
 
-  reset() { this.floor = 0.004; this.gain = 1; this.hold = 0; this.prevIn = 0; this.prevOut = 0; }
+  reset() { this.speech = false; this.floor = 0.004; this.gain = 1; this.hold = 0; this.prevIn = 0; this.prevOut = 0; }
 }
 
 export function cleanUserName(value: string): string {

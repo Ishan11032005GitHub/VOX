@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AudioLines, Globe, Mic, MicOff, PhoneOff, RefreshCw, Settings2, Square, Volume2, VolumeX, Waves, X } from "lucide-react";
+import { AudioLines, Globe, Newspaper, Mic, MicOff, PhoneOff, RefreshCw, Settings2, Square, Volume2, VolumeX, Waves, X } from "lucide-react";
 import { AudioOrb } from "./components/AudioOrb";
 import { Transcript } from "./components/Transcript";
 import { useBrowserAgent } from "./hooks/useBrowserAgent";
@@ -58,6 +58,7 @@ export default function App() {
     <header className="bar">
       <span className="brand"><span className="brand-mark"><AudioLines size={16}/></span><span>vox<span className="brand-dot">.</span></span></span>
       <span className={`pill ${active ? "on" : ""}`}><span className="dot"/>{active ? elapsed : session.state === "error" ? "Offline" : "AI voice"}</span>
+      <button className={`news-toggle ${session.liveNews ? "on" : ""}`} onClick={() => session.setLiveNews(!session.liveNews)} aria-pressed={session.liveNews} title={session.liveNews ? "Live news is on: Vox can read the latest news feed and search the web" : "Live news is off: Vox has no internet access"}><Newspaper size={15}/><span className="news-label">Live news</span><span className="switch"/></button>
       <button className="icon-btn" onClick={() => setShowSettings(true)} title="Settings and privacy" aria-label="Settings and privacy"><Settings2 size={18}/></button>
     </header>
 
@@ -103,6 +104,7 @@ export default function App() {
         <div className="sheet-grid">
           <div><span>Connection</span><strong>{session.diagnostics.connection}</strong></div>
           <div><span>Replies</span><strong>{textMode ? "Text" : "Voice"}</strong></div>
+          <div><span>Live news</span><strong>{session.liveNews ? "On" : "Off"}</strong></div>
         </div>
         <p className="fine">Vox is an AI. Audio and transcripts go to Google Gemini; free-tier content may be reviewed and used to improve Google's services. Page text is shared only after you ask and confirm.</p>
       </section>

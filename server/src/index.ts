@@ -6,6 +6,7 @@ import rateLimit from "express-rate-limit";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { MODEL, SESSION_CONFIG, TOKEN_SETUP_CONSTRAINTS } from "./config.js";
+import { fetchLatestNews } from "./news.js";
 
 const app = express();
 const port = Number(process.env.PORT || 3001);
@@ -21,6 +22,17 @@ app.use(cors({ origin, methods: ["GET", "POST"], allowedHeaders: ["Content-Type"
 app.use(express.json({ limit: "16kb" }));
 
 const tokenLimiter = rateLimit({ windowMs: 60_000, limit: 12, standardHeaders: "draft-7", legacyHeaders: false, message: { error: "Too many session requests. Please wait a moment." } });
+
+const newsLimiter = rateLimit({ windowMs: 60_000, limit: 30, standardHeaders: "draft-7", legacyHeaders: false, message: { error: "Too many news requests." } });
+app.get("/api/news", newsLimiter, async (req, res) => {
+  try {
+    res.setHeader("Cache-Control", "no-store");
+    return res.json(await fetchLatestNews({ query: req.query.q, language: req.query.lang, country: req.query.country }));
+  } catch (error) {
+    console.error("News feed unavailable", error instanceof Error ? error.message : "unknown");
+    return res.status(502).json({ error: "The news feed is unavailable right now." });
+  }
+});
 
 app.get("/api/health", (_req, res) => res.json({ ok: true, model: MODEL, timestamp: new Date().toISOString() }));
 

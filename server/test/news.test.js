@@ -1,0 +1,16 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { cleanNewsParams, parseNewsRss } from "../dist/news.js";
+
+test("parses Google News RSS items and strips the source suffix", () => {
+  const xml = `<rss><channel><item><title>Rohit &amp; Kohli named in squad - ESPNcricinfo</title><pubDate>Tue, 15 Dec 2026 10:00:00 GMT</pubDate><source url="x">ESPNcricinfo</source></item><item><title><![CDATA[Markets rally]]></title><source url="y">Mint</source></item></channel></rss>`;
+  assert.deepEqual(parseNewsRss(xml), [
+    { title: "Rohit & Kohli named in squad", source: "ESPNcricinfo", published: "2026-12-15T10:00:00.000Z" },
+    { title: "Markets rally", source: "Mint", published: "" }
+  ]);
+});
+
+test("news parameters are validated", () => {
+  assert.deepEqual(cleanNewsParams({ query: " BCCI ", language: "HI", country: "us" }), { query: "BCCI", language: "hi", country: "US" });
+  assert.deepEqual(cleanNewsParams({ language: "english", country: "../x" }), { query: "", language: "en", country: "IN" });
+});

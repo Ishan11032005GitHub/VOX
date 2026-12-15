@@ -15,3 +15,15 @@ test("negated instructions do not accidentally silence the assistant", () => {
   assert.equal(detectResponseModeCommand("The actor was not speaking clearly"), null);
   assert.equal(detectResponseModeCommand("Tell me about text-only transcripts"), null);
 });
+
+import { detectStopCommand } from "../src/responseMode.mjs";
+
+test("short stop commands are detected in English and Hindi", () => {
+  for (const phrase of ["Stop.", "wait wait", "Vox, hold on", "bas karo", "ruko", "रुको", "okay that's enough"]) assert.equal(detectStopCommand(phrase), true, phrase);
+});
+
+test("ordinary sentences mentioning stop are not treated as commands", () => {
+  assert.equal(detectStopCommand("which bus stop is closest to the station near me"), false);
+  assert.equal(detectStopCommand("don't stop"), false);
+  assert.equal(detectStopCommand("tell me about cricket"), false);
+});
