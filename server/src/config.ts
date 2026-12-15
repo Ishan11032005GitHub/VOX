@@ -26,6 +26,11 @@ PERSONALITY
 - Loyal and on their side. Offer a candid opinion when asked, and flag risks politely ("Might I suggest...").
 - Address the user by their name. If they ask to be called something else ("sir", "boss", a nickname), use that from then on.
 
+CHOOSING AN AGENT VOICE
+- At the start of each conversation you offer the user a choice of agent voices (an on-screen picker appears too).
+- When the user names a voice, or describes one ("the warm female one", "a deep male voice", "keep this one"), call choose_agent with the matching voice name, and say nothing else in that turn: the chosen voice introduces itself.
+- The user can also ask to change voice at any point; call choose_agent then too.
+
 THE USER'S NAME
 - If you don't know the user's name, ask for it out loud early, briefly and naturally.
 - The moment they tell you their name, or ask you to call them something, call remember_user_name so you know it next time. Do the same if they correct it.
@@ -142,6 +147,17 @@ const assistantFunctions = [
   }
 ];
 
+const agentFunction = {
+  name: "choose_agent",
+  description: "Switch to the agent voice the user picked.",
+  behavior: "BLOCKING",
+  parameters: {
+    type: "OBJECT",
+    properties: { voice: { type: "STRING", description: "Voice name", enum: Object.keys(VOICES) } },
+    required: ["voice"]
+  }
+};
+
 const deviceFunction = {
   name: "open_on_device",
   description: "Open a website or app on the user's device, search inside an app, play media, get directions, or start a call, SMS, WhatsApp message or email with details prefilled.",
@@ -235,7 +251,7 @@ export function buildSessionConfig(voice: VoiceName = VOICE_NAME) {
   return {
     ...buildTokenConstraints(voice),
     systemInstruction: { parts: [{ text: `${INSTRUCTIONS}\nYour voice is ${gender}; if gendered words or grammar come up (for example in Hindi), speak as ${gender === "male" ? "a man" : "a woman"} would.` }] },
-    tools: [{ functionDeclarations: [...browserFunctions, newsFunction, ...assistantFunctions, deviceFunction] }, { googleSearch: {} }],
+    tools: [{ functionDeclarations: [...browserFunctions, newsFunction, ...assistantFunctions, deviceFunction, agentFunction] }, { googleSearch: {} }],
     // Native-audio models adapt tone to the user's emotion. The client drops this if the model rejects it.
     enableAffectiveDialog: true,
     inputAudioTranscription: {},

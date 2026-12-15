@@ -125,6 +125,23 @@ export default function App() {
       </section>
     </div>}
 
+    {session.agentPickerOpen && active && <div className="sheet-backdrop center agent-backdrop">
+      <section className="sheet agent-sheet" role="dialog" aria-modal="true" aria-labelledby="agent-title">
+        <div className="sheet-head"><div><span className="eyebrow">CHOOSE YOUR AGENT</span><h2 id="agent-title">Tap one, or just say its name</h2></div><button className="icon-btn" onClick={session.closeAgentPicker} aria-label="Close"><X size={18}/></button></div>
+        {(["male", "female"] as const).map((gender) => <div key={gender} className="agent-group">
+          <span className="agent-group-label">{gender === "male" ? "Male" : "Female"}</span>
+          <div className="agent-grid">
+            {(Object.keys(VOICES) as VoiceName[]).filter((name) => VOICES[name].gender === gender).map((name) => <button key={name} className={`agent-card ${session.voice === name ? "on" : ""}`} onClick={() => session.chooseAgent(name)}>
+              <span className={`agent-avatar ${gender}`}>{name[0]}</span>
+              <strong>{name}</strong><span>{VOICES[name].style}</span>
+              {session.voice === name && <em>Current</em>}
+            </button>)}
+          </div>
+        </div>)}
+        <button className="ghost keep" onClick={() => session.chooseAgent(session.voice)}>Keep {session.voice}</button>
+      </section>
+    </div>}
+
     {showStart && <div className="sheet-backdrop center">
       <form className="sheet start-sheet" role="dialog" aria-modal="true" aria-labelledby="start-title" onSubmit={(event) => { event.preventDefault(); confirmStart(); }}>
         <h2 id="start-title">Before we start</h2>

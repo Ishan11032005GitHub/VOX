@@ -53,7 +53,10 @@ type SessionResult = {
   forgetName: () => void;
   replyLanguage: string;
   voice: VoiceName;
-  setVoice: (voice: VoiceName) => void;
+  agentPickerOpen: boolean;
+  chooseAgent: (voice: VoiceName) => void;
+  closeAgentPicker: () => void;
+  setVoice: (voice: VoiceName, notice?: string) => void;
   pendingLink: { url: string; label: string } | null;
   clearLink: () => void;
   setLiveNews: (on: boolean) => void;
@@ -234,6 +237,8 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
   const [voice, setVoiceState] = useState<VoiceName>(voiceRef.current);
   const affectiveOffRef = useRef(readStored(AFFECTIVE_KEY, "") === "1");
   const usedAffectiveRef = useRef(false);
+  const [agentPickerOpen, setAgentPickerOpen] = useState(false);
+  const chooseAgentRef = useRef<(voice: VoiceName) => void>(() => undefined);
   const timersRef = useRef(new Map<number, { label: string; endsAt: number }>());
   const lastActivityRef = useRef(Date.now());
   const idleNudgesRef = useRef(0);
@@ -340,6 +345,7 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
   const end = useCallback(() => {
     sessionIdRef.current += 1;
     for (const id of timersRef.current.keys()) window.clearTimeout(id);
+    setAgentPickerOpen(false);
     timersRef.current.clear();
     cleanup();
     startingRef.current = false;
@@ -409,6 +415,13 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
       if (!clean) return { error: "That name could not be saved." };
       userNameRef.current = clean; setUserName(clean); store(NAME_KEY, clean);
       return { ok: true, name: clean };
+    }
+    if (name === "choose_agent") {
+      const choice = typeof input.voice === "string" ? Object.keys(VOICES).find((v) => v.toLowerCase() === (input.voice as string).trim().toLowerCase()) as VoiceName | undefined : undefined;
+      if (!choice) return { error: `Unknown voice. Options: ${Object.keys(VOICES).join(", ")}.` };
+      // Let the tool response reach Gemini, then switch (which reconnects with the new voice).
+      window.setTimeout(() => chooseAgentRef.current(choice), 300);
+      return { ok: true, voice: choice, note: choice === voiceRef.current ? "Already using this voice; carry on." : "Switching now. Say nothing more; the new voice will introduce itself." };
     }
     if (name === "set_reply_language") {
       const language = cleanLanguage(input.language);
@@ -670,9 +683,10 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
           pendingNoticeRef.current = null;
           if (!isRestore) {
             // Vox speaks first: greet the user and open the conversation.
-            const opener = userName
-              ? `(Session started. You are Vox. Greet ${userName} in your own composed, witty style, mention one small useful thing if it fits (like the time of day), and ask what they need. One or two short sentences.)`
-              : "(Session started. You are Vox. You don't know who this is yet. Greet them, introduce yourself as Vox in a few words, and ask what you should call them. One or two short sentences.)";
+            // Every new conversation opens with the agent (voice) choice; a picker is shown on screen too.
+            const current = voiceRef.current;
+            const opener = `(Session started. You are Vox, currently using the ${current} voice. ${userName ? `Greet ${userName} briefly by name.` : "Greet the user briefly and introduce yourself as Vox."} Then ask which agent voice they'd like for this conversation. The options: male voices Charon (deep and calm), Algieba (smooth), Puck (upbeat) and Fenrir (energetic); female voices Sulafat (warm), Aoede (breezy), Kore (confident) and Leda (youthful). Say them briskly and naturally, not like a list, and tell them they can tap one on screen or just say the name. Do not ask their name yet.)`;
+            setAgentPickerOpen(true);
             socket.send(JSON.stringify({ clientContent: { turns: [{ role: "user", parts: [{ text: opener }] }], turnComplete: true } }));
             setState("thinking");
           }
@@ -843,13 +857,31 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
     reconnectWith(`(The user just turned live news ${on ? "on" : "off"}. Acknowledge it in a few words${on ? " and offer to catch them up on something" : ""}.)`);
   }, [reconnectWith]);
 
-  const setVoice = useCallback((next: VoiceName) => {
+  const setVoice = useCallback((next: VoiceName, notice?: string) => {
     if (next === voiceRef.current) return;
     voiceRef.current = next;
     setVoiceState(next);
     store(VOICE_KEY, next);
-    reconnectWith(`(The user just switched your voice to a ${VOICES[next].gender} voice. Say a short, natural line in your new voice, like "How's this?")`);
+    reconnectWith(notice ?? `(The user just switched your voice to a ${VOICES[next].gender} voice. Say a short, natural line in your new voice, like "How's this?")`);
   }, [reconnectWith]);
+
+  const closeAgentPicker = useCallback(() => setAgentPickerOpen(false), []);
+
+  // Picking an agent (by tap or by voice) closes the picker. A new voice reconnects and introduces itself.
+  const chooseAgent = useCallback((next: VoiceName) => {
+    setAgentPickerOpen(false);
+    const askName = userNameRef.current ? "" : " Then ask what you should call them.";
+    const notice = `(The user chose you, the ${next} voice, as their agent. You are still Vox. Introduce yourself in your new voice in one short, characterful line.${askName})`;
+    if (next === voiceRef.current) {
+      const socket = socketRef.current;
+      if (socket && socketReadyRef.current && socket.readyState === WebSocket.OPEN) {
+        socket.send(JSON.stringify({ clientContent: { turns: [{ role: "user", parts: [{ text: notice.replace("chose you, the", "kept the current").replace(" Introduce yourself in your new voice in one short, characterful line.", " Acknowledge in a few words.") }] }], turnComplete: true } }));
+      }
+      return;
+    }
+    setVoice(next, notice);
+  }, [setVoice]);
+  chooseAgentRef.current = chooseAgent;
 
   const clearLink = useCallback(() => {
     if (linkTimerRef.current !== null) window.clearTimeout(linkTimerRef.current);
@@ -885,5 +917,5 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
   }, [cleanup]);
   useEffect(() => { startRef.current = start; }, [start]);
 
-  return { state, error, transcript, muted, responseMode, level, diagnostics, startedAt, start, end, toggleMute, toggleResponseMode, interrupt, ambienceOn, toggleAmbience, liveNews, setLiveNews, userName, forgetName, replyLanguage, pendingLink, clearLink, voice, setVoice };
+  return { state, error, transcript, muted, responseMode, level, diagnostics, startedAt, start, end, toggleMute, toggleResponseMode, interrupt, ambienceOn, toggleAmbience, liveNews, setLiveNews, userName, forgetName, replyLanguage, pendingLink, clearLink, voice, setVoice, agentPickerOpen, chooseAgent, closeAgentPicker };
 }

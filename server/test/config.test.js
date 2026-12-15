@@ -43,7 +43,8 @@ test("browser tools are bounded and require confirmation for form submission", (
     "cancel_timers",
     "remember_user_name",
     "set_reply_language",
-    "open_on_device"
+    "open_on_device",
+    "choose_agent"
   ]);
   assert.ok(declarations.every((tool) => tool.behavior === "BLOCKING"));
   assert.match(declarations.find(({ name }) => name === "browser_submit_form").description, /explicit confirmation/i);
