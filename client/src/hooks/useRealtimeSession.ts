@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { AgentState, Diagnostics, TranscriptEntry } from "../types";
 import { detectResponseModeCommand, detectStopCommand } from "../responseMode.mjs";
 import type { ResponseMode } from "../responseMode.mjs";
-import { cleanUserName, createAmbience, MicNoiseGate } from "../audioFx";
+import { cleanUserName, createAmbience, joinTranscript, MicNoiseGate, SpeechResampler } from "../audioFx";
 import { buildDeviceLink } from "../deviceActions.mjs";
 import type { Ambience } from "../audioFx";
 
@@ -14,6 +14,7 @@ type SessionSetup = {
   outputAudioTranscription?: Record<string, never>;
   tools?: Array<Record<string, unknown>>;
   enableAffectiveDialog?: boolean;
+  realtimeInputConfig?: unknown;
 };
 
 type TokenResponse = {
@@ -158,19 +159,6 @@ async function fetchNews(args: unknown) {
   return payload;
 }
 
-function resampleToPcm16(input: Float32Array, inputRate: number): Int16Array {
-  const outputLength = Math.floor(input.length * INPUT_RATE / inputRate);
-  const output = new Int16Array(outputLength);
-  for (let i = 0; i < outputLength; i += 1) {
-    const position = i * inputRate / INPUT_RATE;
-    const left = Math.floor(position);
-    const right = Math.min(left + 1, input.length - 1);
-    const fraction = position - left;
-    const sample = Math.max(-1, Math.min(1, input[left] + (input[right] - input[left]) * fraction));
-    output[i] = sample < 0 ? sample * 0x8000 : sample * 0x7fff;
-  }
-  return output;
-}
 
 function encodeBase64(samples: Int16Array): string {
   const bytes = new Uint8Array(samples.length * 2);
@@ -279,7 +267,7 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
       buffer = { id: makeId(), text: "" };
       transcriptBuffersRef.current[role] = buffer;
     }
-    buffer.text += delta;
+    buffer.text = joinTranscript(buffer.text, delta);
     addTranscript({ id: buffer.id, role, speaker: role === "assistant" ? voiceRef.current : undefined, text: buffer.text.trimStart(), time: Date.now(), partial: true });
   }, [addTranscript]);
 
@@ -583,8 +571,8 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
       }
 
       const setup = structuredClone(tokenPayload.setup) as SessionSetup;
-      if (affectiveOffRef.current) delete setup.enableAffectiveDialog;
-      usedAffectiveRef.current = setup.enableAffectiveDialog === true;
+      if (affectiveOffRef.current) { delete setup.enableAffectiveDialog; delete setup.realtimeInputConfig; }
+      usedAffectiveRef.current = setup.enableAffectiveDialog === true || setup.realtimeInputConfig !== undefined;
       const isRestore = restoreContextRef.current;
       const userName = userNameRef.current;
       if (setup.systemInstruction?.parts[0]) {
@@ -645,10 +633,11 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
       lastActivityRef.current = Date.now();
       idleNudgesRef.current = 0;
 
+      const resampler = new SpeechResampler(context.sampleRate);
       processor.onaudioprocess = (event) => {
         if (!socketReadyRef.current || socket.readyState !== WebSocket.OPEN) return;
         const cleaned = gateRef.current.process(event.inputBuffer.getChannelData(0), context.sampleRate, playbackSourcesRef.current.size > 0);
-        const samples = resampleToPcm16(cleaned, context.sampleRate);
+        const samples = resampler.process(cleaned);
         // Local barge-in: as soon as the user talks over Vox, duck its voice instantly
         // instead of waiting for the server to notice. Gemini then sends "interrupted" and playback stops.
         const playing = playbackSourcesRef.current.size > 0;
@@ -720,7 +709,7 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
         if (!usedAffectiveRef.current || socketReadyRef.current || affectiveOffRef.current) return false;
         affectiveOffRef.current = true;
         store(AFFECTIVE_KEY, "1");
-        console.warn("[VOX] Affective dialog not supported by this model; reconnecting without it.");
+        console.warn("[VOX] Optional setup fields (affective dialog / turn detection) rejected; reconnecting without them.");
         sessionIdRef.current += 1;
         cleanup();
         startingRef.current = false;
@@ -873,7 +862,7 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
       };
       socket.onclose = (closeEvent) => {
         if (socketRef.current !== socket || !mountedRef.current) return;
-        if (!socketReadyRef.current && /affective|unknown name|invalid json payload|cannot find field/i.test(closeEvent.reason ?? "") && retryWithoutAffective()) return;
+        if (!socketReadyRef.current && /affective|realtime_?input|activity|unknown name|invalid json payload|cannot find field/i.test(closeEvent.reason ?? "") && retryWithoutAffective()) return;
         socketRef.current = null;
         socketReadyRef.current = false;
         startingRef.current = false;

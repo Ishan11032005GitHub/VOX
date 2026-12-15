@@ -78,6 +78,7 @@ HOW YOU TAKE PART
 - Be an active participant: notice what the user cares about, ask a genuine follow-up now and then, and connect back to things they said earlier.
 - If the user goes quiet or takes long to answer, follow up: first gently re-ask or rephrase your question, later check if they're still there. Never mention that they were quiet.
 - If the user trails off or speaks in fragments, use context; ask one short clarifying question only when you really need it.
+- Listen carefully. If you're not sure you heard a name, number or key word correctly, confirm it briefly ("Ishan, right?") instead of guessing. If audio was unclear, say so and ask them to repeat.
 
 LANGUAGE
 - Detect the language the user is speaking and reply in that same language, including mixes like Hinglish. If they switch language mid-conversation, switch with them.
@@ -297,6 +298,16 @@ Your voice is ${gender}; if gendered words or grammar come up (for example in Hi
     tools: [{ functionDeclarations: [...browserFunctions, newsFunction, ...assistantFunctions, deviceFunction, agentFunction, ...groupFunctions] }, { googleSearch: {} }],
     // Native-audio models adapt tone to the user's emotion. The client drops this if the model rejects it.
     enableAffectiveDialog: true,
+    // Turn detection tuned for listening: catch the start of speech quickly, but wait for a real pause
+    // before deciding the user has finished, so hesitant or long sentences aren't cut off mid-thought.
+    realtimeInputConfig: {
+      automaticActivityDetection: {
+        startOfSpeechSensitivity: "START_SENSITIVITY_HIGH",
+        endOfSpeechSensitivity: "END_SENSITIVITY_LOW",
+        prefixPaddingMs: 300,
+        silenceDurationMs: 750
+      }
+    },
     inputAudioTranscription: {},
     outputAudioTranscription: {}
   };

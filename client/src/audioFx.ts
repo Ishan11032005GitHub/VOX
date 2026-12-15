@@ -98,10 +98,11 @@ export class MicNoiseGate {
     // Floor falls quickly to quiet levels and rises slowly, so speech does not drag it up.
     this.floor = rms < this.floor ? this.floor * 0.7 + rms * 0.3 : this.floor * 1.015;
     this.floor = Math.min(Math.max(this.floor, 0.0008), 0.05);
-    const threshold = playbackActive ? Math.max(this.floor * 5, 0.025) : Math.max(this.floor * 2.8, 0.008);
+    const threshold = playbackActive ? Math.max(this.floor * 5, 0.025) : Math.max(this.floor * 2.2, 0.006);
     this.speech = rms > threshold;
-    if (this.speech) this.hold = playbackActive ? 2 : 5; else if (this.hold > 0) this.hold -= 1;
-    const target = this.hold > 0 ? 1 : (playbackActive ? 0.02 : 0.08);
+    if (this.speech) this.hold = playbackActive ? 3 : 9; else if (this.hold > 0) this.hold -= 1;
+    // When idle the gate only softens noise (about -10 dB) so quiet syllables and word endings still reach recognition.
+    const target = this.hold > 0 ? 1 : (playbackActive ? 0.02 : 0.32);
     const start = this.gain;
     // Open fast (~10 ms) so word onsets survive; close smoothly over the whole chunk.
     const rampLength = target > start ? Math.min(output.length, Math.round(sampleRate * 0.01)) : output.length;
@@ -115,4 +116,70 @@ export class MicNoiseGate {
 
 export function cleanUserName(value: string): string {
   return value.normalize("NFKC").replace(/[^\p{L}\p{M}\s.'-]/gu, "").replace(/\s+/g, " ").trim().slice(0, 40);
+}
+
+/**
+ * Downsamples mic audio to 16 kHz PCM for Gemini with a proper anti-aliasing low-pass filter.
+ * Plain interpolation (the old approach) folds high frequencies into the speech band and hurts recognition.
+ * Keeps filter history between chunks so there are no clicks at chunk boundaries.
+ */
+export class SpeechResampler {
+  private readonly taps: Float32Array;
+  private history: Float32Array;
+  private position = 0;
+
+  constructor(private readonly inputRate: number, private readonly outputRate = 16_000) {
+    const cutoff = Math.min(0.45 * outputRate, 7_400) / inputRate; // normalised cutoff, below 8 kHz Nyquist
+    const length = inputRate > outputRate ? 47 : 1;
+    this.taps = new Float32Array(length);
+    const middle = (length - 1) / 2;
+    let sum = 0;
+    for (let i = 0; i < length; i += 1) {
+      const x = i - middle;
+      const sinc = x === 0 ? 2 * cutoff : Math.sin(2 * Math.PI * cutoff * x) / (Math.PI * x);
+      const blackman = 0.42 - 0.5 * Math.cos((2 * Math.PI * i) / Math.max(1, length - 1)) + 0.08 * Math.cos((4 * Math.PI * i) / Math.max(1, length - 1));
+      this.taps[i] = length === 1 ? 1 : sinc * blackman;
+      sum += this.taps[i];
+    }
+    for (let i = 0; i < length; i += 1) this.taps[i] /= sum;
+    this.history = new Float32Array(length - 1);
+  }
+
+  process(input: Float32Array): Int16Array {
+    const taps = this.taps;
+    const pad = taps.length - 1;
+    const buffer = new Float32Array(pad + input.length);
+    buffer.set(this.history); buffer.set(input, pad);
+    this.history = buffer.slice(buffer.length - pad);
+    const filtered = new Float32Array(input.length);
+    for (let n = 0; n < input.length; n += 1) {
+      let acc = 0;
+      for (let k = 0; k < taps.length; k += 1) acc += taps[k] * buffer[n + pad - k];
+      filtered[n] = acc;
+    }
+    const step = this.inputRate / this.outputRate;
+    const out: number[] = [];
+    let pos = this.position;
+    while (pos < filtered.length - 1) {
+      const left = Math.floor(pos);
+      const frac = pos - left;
+      out.push(filtered[left] + (filtered[left + 1] - filtered[left]) * frac);
+      pos += step;
+    }
+    this.position = pos - filtered.length;
+    const pcm = new Int16Array(out.length);
+    for (let i = 0; i < out.length; i += 1) {
+      const s = Math.max(-1, Math.min(1, out[i]));
+      pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+    }
+    return pcm;
+  }
+}
+
+/** Joins streamed transcript fragments, adding a space where a fragment starts a new word after punctuation. */
+export function joinTranscript(previous: string, delta: string): string {
+  if (!previous) return delta;
+  if (/\s$/.test(previous) || /^\s/.test(delta)) return previous + delta;
+  if (/[.!?,;:]$/.test(previous) && /^[\p{L}\p{N}]/u.test(delta)) return `${previous} ${delta}`;
+  return previous + delta;
 }
