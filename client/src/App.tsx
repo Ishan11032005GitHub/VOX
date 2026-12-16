@@ -68,7 +68,6 @@ export default function App() {
         <span className="dial-initial">{shown[0]}</span>
       </div>
       <h1 className="dial-name">{shown}</h1>
-      <p className="dial-company">{VOICES[shown].style}</p>
       <p className="dial-status">{status}</p>
       {session.guests.length > 0 && <p className="dial-guests">On this call: {[session.voice, ...session.guests].filter((n) => n !== shown).join(", ")}</p>}
       {failed && session.error && <p className="dial-error" role="alert">{session.error}</p>}
