@@ -40,6 +40,8 @@ export default function App() {
   }, [session.startedAt]);
   useEffect(() => { if (session.state === "disconnected" || session.state === "error") { browser.cancelPending(); setShowAdd(false); } }, [session.state, browser.cancelPending]);
 
+  // Fetch a session token early so tapping call connects faster.
+  useEffect(() => { const t = window.setTimeout(session.prefetchToken, 600); return () => window.clearTimeout(t); }, [session.prefetchToken]);
   const connecting = session.state === "connecting";
   const inCall = session.state === "listening" || session.state === "thinking" || session.state === "speaking";
   const failed = session.state === "error";
@@ -90,11 +92,11 @@ export default function App() {
         <button className="dial-end" onClick={session.end} aria-label="End call"><PhoneOff size={30}/></button>
       </> : <>
         <div className="dial-contacts" role="radiogroup" aria-label="Who to call">
-          {NAMES.map((name) => <button key={name} role="radio" aria-checked={session.voice === name} className={`dial-contact ${session.voice === name ? "on" : ""}`} onClick={() => session.setVoice(name)}>
+          {NAMES.map((name) => <button key={name} role="radio" aria-checked={session.voice === name} className={`dial-contact ${session.voice === name ? "on" : ""}`} onClick={() => { session.setVoice(name); session.prefetchToken(); }}>
             <span className={`agent-avatar ${VOICES[name].gender}`}>{name[0]}</span><small>{name}</small>
           </button>)}
         </div>
-        <button className="dial-call" onClick={call} aria-label={`Call ${session.voice}`}><Phone size={30}/></button>
+        <button className="dial-call" onPointerDown={session.prefetchToken} onClick={call} aria-label={`Call ${session.voice}`}><Phone size={30}/></button>
       </>}
     </section>
 
