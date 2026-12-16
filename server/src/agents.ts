@@ -78,7 +78,11 @@ export async function agentSpeak(req: AgentRequest, key: string) {
   let audio: string | null = null;
   try {
     const speech = await gemini(AGENT_TTS_MODEL, {
-      contents: [{ parts: [{ text: `Say this naturally and expressively, like ${req.agent} (${PERSONAS[req.agent].split(":")[0]}) talking in a friendly group call: ${line}` }] }],
+      contents: [{ parts: [{ text: `You are ${req.agent} in a casual group phone call. Speak the line below in an understated, spontaneous conversational voice.
+Use a comfortable middle pitch and an easy, mostly steady pace. Phrase it in complete thoughts with only brief punctuation-sized pauses. Emphasise at most one important word. Let the meaning add subtle warmth or concern, but do not perform, narrate, use a sing-song cadence, or manufacture laughs, sighs and filler sounds.
+
+Line to speak:
+${line}` }] }],
       generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: req.agent } } } }
     }, key, 25_000);
     audio = speech?.candidates?.[0]?.content?.parts?.find((p: any) => p?.inlineData?.data)?.inlineData?.data ?? null;
