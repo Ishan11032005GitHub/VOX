@@ -1,166 +1,147 @@
-import { useEffect, useState } from "react";
-import { AudioLines, ExternalLink, Globe, Newspaper, Mic, MicOff, PhoneOff, RefreshCw, Settings2, Square, Volume2, VolumeX, Waves, X } from "lucide-react";
-import { AudioOrb } from "./components/AudioOrb";
-import { Transcript } from "./components/Transcript";
+import { useEffect, useRef, useState } from "react";
+import { ExternalLink, Globe, Mic, MicOff, Newspaper, Phone, PhoneOff, RefreshCw, Settings2, UserPlus, X } from "lucide-react";
 import { useBrowserAgent } from "./hooks/useBrowserAgent";
 import { useRealtimeSession, VOICES } from "./hooks/useRealtimeSession";
 import type { VoiceName } from "./hooks/useRealtimeSession";
-import type { AgentState } from "./types";
 import "./browserAgent.css";
 
 const CONSENT_KEY = "vox.consent";
 const readConsent = () => { try { return localStorage.getItem(CONSENT_KEY) === "yes"; } catch { return false; } };
+const NAMES = Object.keys(VOICES) as VoiceName[];
 
-const labels: Record<AgentState, string> = {
-  disconnected: "Ready when you are", connecting: "Connecting…", listening: "Listening", thinking: "Thinking…", speaking: "Speaking", error: "Connection issue"
-};
+/** Indian-style ringback (400+450 Hz, ring-ring, pause) while the call connects. */
+function useRingback(on: boolean) {
+  const ref = useRef<number | null>(null);
+  useEffect(() => {
+    if (!on) return;
+    let ctx: AudioContext;
+    try { ctx = new AudioContext(); } catch { return; }
+    const gain = ctx.createGain(); gain.gain.value = 0; gain.connect(ctx.destination);
+    [400, 450].forEach((f) => { const o = ctx.createOscillator(); o.frequency.value = f; o.connect(gain); o.start(); });
+    const ring = () => { const t = ctx.currentTime; [[0, 0.4], [0.6, 1.0]].forEach(([a, b]) => { gain.gain.setTargetAtTime(0.06, t + a, 0.01); gain.gain.setTargetAtTime(0, t + b, 0.01); }); };
+    ring(); ref.current = window.setInterval(ring, 3000);
+    return () => { if (ref.current) window.clearInterval(ref.current); gain.gain.setTargetAtTime(0, ctx.currentTime, 0.02); window.setTimeout(() => void ctx.close().catch(() => undefined), 100); };
+  }, [on]);
+}
 
 export default function App() {
   const browser = useBrowserAgent();
   const session = useRealtimeSession({ runBrowserTool: browser.runTool });
   const [showSettings, setShowSettings] = useState(false);
-  const [showStart, setShowStart] = useState(false);
-  const [eligibilityConfirmed, setEligibilityConfirmed] = useState(readConsent);
+  const [showAdd, setShowAdd] = useState(false);
+  const [showConsent, setShowConsent] = useState(false);
+  const [consented, setConsented] = useState(readConsent);
   const [elapsed, setElapsed] = useState("00:00");
 
   useEffect(() => {
     if (!session.startedAt) { setElapsed("00:00"); return; }
-    const update = () => { const sec = Math.floor((Date.now() - session.startedAt!) / 1000); setElapsed(`${String(Math.floor(sec / 60)).padStart(2, "0")}:${String(sec % 60).padStart(2, "0")}`); };
-    update(); const timer = window.setInterval(update, 1000); return () => window.clearInterval(timer);
+    const tick = () => { const sec = Math.floor((Date.now() - session.startedAt!) / 1000); setElapsed(`${String(Math.floor(sec / 60)).padStart(2, "0")}:${String(sec % 60).padStart(2, "0")}`); };
+    tick(); const timer = window.setInterval(tick, 1000); return () => window.clearInterval(timer);
   }, [session.startedAt]);
-  useEffect(() => {
-    if (session.state === "disconnected" || session.state === "error") browser.cancelPending();
-  }, [session.state, browser.cancelPending]);
+  useEffect(() => { if (session.state === "disconnected" || session.state === "error") { browser.cancelPending(); setShowAdd(false); } }, [session.state, browser.cancelPending]);
 
-  const active = session.state !== "disconnected" && session.state !== "error";
-  const textMode = session.responseMode === "text";
-  // The data notice is shown once. Vox learns the user's name by asking out loud.
-  const requestStart = () => {
-    if (eligibilityConfirmed) { void session.start(); return; }
-    setShowStart(true);
-  };
-  const confirmStart = () => {
-    try { localStorage.setItem(CONSENT_KEY, "yes"); } catch { /* storage unavailable */ }
-    setEligibilityConfirmed(true);
-    setShowStart(false);
-    void session.start();
-  };
-  const stateLabel = session.speakingAgent
-    ? (session.state === "speaking" ? `${session.speakingAgent} is speaking` : `${session.speakingAgent} is joining…`)
-    : active && session.state === "speaking" && !textMode ? `${session.voice} is speaking`
-    : session.state === "speaking" && textMode ? "Writing…" : labels[session.state];
-  const hint = session.state === "disconnected" ? "Talk naturally. Interrupt anytime."
-    : session.state === "connecting" ? "Setting up a secure audio line"
-    : session.state === "error" ? "Tap retry to reconnect"
-    : session.state === "speaking" ? (textMode ? "Text-only replies are on" : "Speak to interrupt")
-    : session.state === "thinking" ? "One moment…" : "Go ahead, I'm here";
+  const connecting = session.state === "connecting";
+  const inCall = session.state === "listening" || session.state === "thinking" || session.state === "speaking";
+  const failed = session.state === "error";
+  useRingback(connecting);
 
-  return <main className="app">
-    <header className="bar">
-      <span className="brand"><span className="brand-mark"><AudioLines size={16}/></span><span>vox<span className="brand-dot">.</span></span></span>
-      <span className={`pill ${active ? "on" : ""}`}><span className="dot"/>{active ? elapsed : session.state === "error" ? "Offline" : "AI voice"}</span>
-      <button className={`news-toggle ${session.liveNews ? "on" : ""}`} onClick={() => session.setLiveNews(!session.liveNews)} aria-pressed={session.liveNews} title={session.liveNews ? "Live news is on: Vox can read the latest news feed and search the web" : "Live news is off: Vox has no internet access"}><Newspaper size={15}/><span className="news-label">Live news</span><span className="switch"/></button>
-      <button className="icon-btn" onClick={() => setShowSettings(true)} title="Settings and privacy" aria-label="Settings and privacy"><Settings2 size={18}/></button>
+  const call = () => { if (consented) void session.start(); else setShowConsent(true); };
+  const agree = () => { try { localStorage.setItem(CONSENT_KEY, "yes"); } catch { /* ignore */ } setConsented(true); setShowConsent(false); void session.start(); };
+
+  // Who is on screen: a guest while they speak, otherwise the agent you called.
+  const shown: VoiceName = session.speakingAgent ?? session.voice;
+  const talking = inCall && session.state === "speaking";
+  const status = connecting ? "Calling…" : inCall ? (session.speakingAgent ? `${elapsed} · ${session.speakingAgent} joined` : session.muted ? `${elapsed} · Muted` : elapsed) : failed ? "Call failed" : "Tap to call";
+
+  return <main className={`dial ${inCall ? "in-call" : ""} ${connecting ? "ringing" : ""}`}>
+    <header className="dial-top">
+      <span className="brand"><span>vox<span className="brand-dot">.</span></span></span>
+      <span className="dial-tools">
+        <button className={`news-toggle ${session.liveNews ? "on" : ""}`} onClick={() => session.setLiveNews(!session.liveNews)} aria-pressed={session.liveNews} title="Live news"><Newspaper size={14}/><span className="switch"/></button>
+        <button className="icon-btn" onClick={() => setShowSettings(true)} aria-label="Settings"><Settings2 size={17}/></button>
+      </span>
     </header>
 
-    <div className="layout">
-      <section className="stage">
-        <div className={`orb state-${session.state}`}><AudioOrb state={session.state} level={session.level}/></div>
-        <div className="stage-copy">
-          <h1>{stateLabel}</h1>
-          <p>{hint}</p>
-        </div>
-        {active && <div className="roster" aria-label="Agents in this call">
-          {[session.voice, ...session.guests].map((name, i) => {
-            const talking = session.speakingAgent ? session.speakingAgent === name : i === 0 && session.state === "speaking";
-            return <span key={name} className={`roster-chip ${talking ? "talking" : ""}`}>
-              <span className={`agent-avatar ${VOICES[name].gender}`}>{name[0]}</span>{name}{i === 0 && <small>host</small>}
-              {i > 0 && <button onClick={() => session.dismissGuest(name)} aria-label={`Remove ${name} from the call`}><X size={12}/></button>}
-            </span>;
-          })}
-        </div>}
-        {session.pendingLink && <div className="link-card" role="status">
+    <section className="dial-who" aria-live="polite">
+      <div className={`dial-avatar ${VOICES[shown].gender} ${talking ? "talking" : ""}`} style={{ ["--lvl" as string]: String(talking ? session.level : 0) }}>
+        <span className="dial-ring r1"/><span className="dial-ring r2"/>
+        <span className="dial-initial">{shown[0]}</span>
+      </div>
+      <h1 className="dial-name">{shown}</h1>
+      <p className="dial-company">{VOICES[shown].style}</p>
+      <p className="dial-status">{status}</p>
+      {session.guests.length > 0 && <p className="dial-guests">On this call: {[session.voice, ...session.guests].filter((n) => n !== shown).join(", ")}</p>}
+      {failed && session.error && <p className="dial-error" role="alert">{session.error}</p>}
+      {session.pendingLink && <div className="link-card" role="status">
         <a className="link-open" href={session.pendingLink.url} target="_blank" rel="noopener noreferrer" onClick={() => window.setTimeout(session.clearLink, 300)}><ExternalLink size={16}/>{session.pendingLink.label}</a>
         <button className="icon-btn" onClick={session.clearLink} aria-label="Dismiss"><X size={16}/></button>
       </div>}
-        {session.error && <div className="error" role="alert"><X size={14}/><span>{session.error}</span></div>}
-      </section>
+    </section>
 
-      <section className="dock" aria-label="Call controls">
-        {!active ? <button className="start" onClick={requestStart} disabled={session.state === "connecting"}>
-          <Mic size={18}/>{session.state === "connecting" ? "Connecting…" : session.state === "error" ? "Retry" : "Start talking"}
-        </button> : <>
-          <button className={`ctl ${session.muted ? "off" : ""}`} onClick={session.toggleMute} title={session.muted ? "Unmute" : "Mute"} aria-label={session.muted ? "Unmute microphone" : "Mute microphone"}>{session.muted ? <MicOff size={19}/> : <Mic size={19}/>}</button>
-          <button className={`ctl ${textMode ? "off" : ""}`} onClick={session.toggleResponseMode} title={textMode ? "Voice replies" : "Text-only replies"} aria-label={textMode ? "Enable spoken replies" : "Switch to text-only replies"}>{textMode ? <VolumeX size={19}/> : <Volume2 size={19}/>}</button>
-          <button className={`ctl ${session.ambienceOn ? "" : "off"}`} onClick={session.toggleAmbience} title="Room ambience" aria-label={session.ambienceOn ? "Turn off room ambience" : "Turn on room ambience"} aria-pressed={session.ambienceOn}><Waves size={19}/></button>
-          <button className="ctl" onClick={session.interrupt} disabled={session.state !== "speaking" || textMode} title="Stop audio" aria-label="Stop audio"><Square size={16}/></button>
-          <button className="ctl end" onClick={session.end} title="End call" aria-label="End conversation"><PhoneOff size={19}/></button>
-        </>}
-      </section>
+    <section className="dial-pad" aria-label="Call controls">
+      {inCall || connecting ? <>
+        <div className="dial-row">
+          <button className={`dial-btn ${session.muted ? "on" : ""}`} onClick={session.toggleMute} disabled={!inCall} aria-pressed={session.muted}>
+            <span>{session.muted ? <MicOff size={26}/> : <Mic size={26}/>}</span><small>{session.muted ? "Unmute" : "Mute"}</small>
+          </button>
+          <button className="dial-btn" onClick={() => setShowAdd(true)} disabled={!inCall}>
+            <span><UserPlus size={26}/></span><small>Add</small>
+          </button>
+        </div>
+        <button className="dial-end" onClick={session.end} aria-label="End call"><PhoneOff size={30}/></button>
+      </> : <>
+        <div className="dial-contacts" role="radiogroup" aria-label="Who to call">
+          {NAMES.map((name) => <button key={name} role="radio" aria-checked={session.voice === name} className={`dial-contact ${session.voice === name ? "on" : ""}`} onClick={() => session.setVoice(name)}>
+            <span className={`agent-avatar ${VOICES[name].gender}`}>{name[0]}</span><small>{name}</small>
+          </button>)}
+        </div>
+        <button className="dial-call" onClick={call} aria-label={`Call ${session.voice}`}><Phone size={30}/></button>
+      </>}
+    </section>
 
-      <aside className="chat">
-        <Transcript entries={session.transcript} visible/>
-      </aside>
-    </div>
+    {showAdd && <div className="sheet-backdrop center" onClick={() => setShowAdd(false)}>
+      <section className="sheet add-sheet" role="dialog" aria-modal="true" aria-label="Add to call" onClick={(e) => e.stopPropagation()}>
+        <div className="sheet-head"><h2>Add to call</h2><button className="icon-btn" onClick={() => setShowAdd(false)} aria-label="Close"><X size={18}/></button></div>
+        <div className="dial-contacts">
+          {NAMES.filter((n) => n !== session.voice && !session.guests.includes(n)).map((name) => <button key={name} className="dial-contact" onClick={() => { session.inviteAgent(name); setShowAdd(false); }}>
+            <span className={`agent-avatar ${VOICES[name].gender}`}>{name[0]}</span><small>{name}</small>
+          </button>)}
+        </div>
+        {session.guests.length > 0 && <div className="add-current">
+          {session.guests.map((g) => <span key={g} className="roster-chip"><span className={`agent-avatar ${VOICES[g].gender}`}>{g[0]}</span>{g}<button onClick={() => session.dismissGuest(g)} aria-label={`Remove ${g}`}><X size={12}/></button></span>)}
+        </div>}
+      </section>
+    </div>}
 
     {showSettings && <div className="sheet-backdrop" onClick={() => setShowSettings(false)}>
       <section className="sheet" role="dialog" aria-modal="true" aria-label="Settings" onClick={(event) => event.stopPropagation()}>
         <div className="sheet-head"><h2>Settings</h2><button className="icon-btn" onClick={() => setShowSettings(false)} aria-label="Close"><X size={18}/></button></div>
-        <section className="voice-picker" aria-label="Voice">
-          <div className="voice-head"><span>Voice</span>
-            <div className="segmented" role="radiogroup" aria-label="Voice gender">
-              {(["male", "female"] as const).map((gender) => <button key={gender} role="radio" aria-checked={VOICES[session.voice].gender === gender} className={VOICES[session.voice].gender === gender ? "on" : ""} onClick={() => { if (VOICES[session.voice].gender !== gender) session.setVoice(gender === "male" ? "Charon" : "Sulafat"); }}>{gender === "male" ? "Male" : "Female"}</button>)}
-            </div>
-          </div>
-          <div className="voice-grid">
-            {(Object.keys(VOICES) as VoiceName[]).filter((name) => VOICES[name].gender === VOICES[session.voice].gender).map((name) => <button key={name} className={`voice-chip ${session.voice === name ? "on" : ""}`} aria-pressed={session.voice === name} onClick={() => session.setVoice(name)}><strong>{name}</strong><span>{VOICES[name].style}</span></button>)}
-          </div>
-          {active && <small className="fine">Switching voices reconnects for a moment and keeps the conversation.</small>}
-        </section>
         <section className={`browser-agent-card ${browser.enabled ? "browser-agent-on" : ""}`} aria-label="Browser agent">
           <div className="browser-agent-heading"><span><Globe size={14}/> Browser agent</span><span>{browser.enabled ? "Enabled" : "Off"}</span></div>
           <p>{browser.status.connected ? `Authorized tab: ${browser.status.title || browser.status.origin}` : browser.status.message}</p>
           <div className="browser-agent-actions">
             <button onClick={browser.toggleEnabled} aria-pressed={browser.enabled}>{browser.enabled ? "Disable browser tools" : "Enable browser tools"}</button>
-            <button className="browser-refresh" onClick={() => void browser.refresh()} title="Refresh extension status" aria-label="Refresh extension status"><RefreshCw size={13}/></button>
+            <button className="browser-refresh" onClick={() => void browser.refresh()} aria-label="Refresh extension status"><RefreshCw size={13}/></button>
           </div>
-          <small>Needs the VOX Browser Bridge extension from the repository’s browser-extension folder.</small>
         </section>
         <div className="sheet-grid">
           <div><span>Call</span><strong>{session.diagnostics.connection}</strong></div>
-          <div><span>Replies</span><strong>{textMode ? "Text" : "Voice"}</strong></div>
           <div><span>Live news</span><strong>{session.liveNews ? "On" : "Off"}</strong></div>
           <div><span>Language</span><strong>{session.replyLanguage === "auto" ? "Auto-detect" : session.replyLanguage}</strong></div>
-          <div className="wide"><span>Vox calls you</span><strong>{session.userName || "Will ask you"}</strong>{session.userName && <button className="link" onClick={session.forgetName}>Forget</button>}</div>
+          <div><span>Room sound</span><strong><button className="link" onClick={session.toggleAmbience}>{session.ambienceOn ? "On" : "Off"}</button></strong></div>
+          <div className="wide"><span>Calls you</span><strong>{session.userName || "Will ask you"}</strong>{session.userName && <button className="link" onClick={session.forgetName}>Forget</button>}</div>
         </div>
-        <p className="fine">Vox is an AI. Audio and transcripts go to Google Gemini; free-tier content may be reviewed and used to improve Google's services. Page text is shared only after you ask and confirm.</p>
+        <p className="fine">Vox uses AI voice assistants. Audio goes to Google Gemini; free-tier content may be reviewed and used to improve Google's services.</p>
       </section>
     </div>}
 
-    {session.agentPickerOpen && active && <div className="sheet-backdrop center agent-backdrop">
-      <section className="sheet agent-sheet" role="dialog" aria-modal="true" aria-labelledby="agent-title">
-        <div className="sheet-head"><div><span className="eyebrow">CHOOSE YOUR AGENT</span><h2 id="agent-title">Tap one, or just say its name</h2></div><button className="icon-btn" onClick={session.closeAgentPicker} aria-label="Close"><X size={18}/></button></div>
-        {(["male", "female"] as const).map((gender) => <div key={gender} className="agent-group">
-          <span className="agent-group-label">{gender === "male" ? "Male" : "Female"}</span>
-          <div className="agent-grid">
-            {(Object.keys(VOICES) as VoiceName[]).filter((name) => VOICES[name].gender === gender).map((name) => <button key={name} className={`agent-card ${session.voice === name ? "on" : ""}`} onClick={() => session.chooseAgent(name)}>
-              <span className={`agent-avatar ${gender}`}>{name[0]}</span>
-              <strong>{name}</strong><span>{VOICES[name].style}</span>
-              {session.voice === name && <em>Current</em>}
-            </button>)}
-          </div>
-        </div>)}
-        <button className="ghost keep" onClick={() => session.chooseAgent(session.voice)}>Keep {session.voice}</button>
-      </section>
-    </div>}
-
-    {showStart && <div className="sheet-backdrop center">
-      <form className="sheet start-sheet" role="dialog" aria-modal="true" aria-labelledby="start-title" onSubmit={(event) => { event.preventDefault(); confirmStart(); }}>
-        <h2 id="start-title">Before we start</h2>
-        <p className="fine">By starting, you confirm you're 18+ and outside the EEA, Switzerland and the UK. Google may use your audio, transcripts and responses to improve its services, and human reviewers may see them. Don't share sensitive information.</p>
+    {showConsent && <div className="sheet-backdrop center">
+      <form className="sheet start-sheet" role="dialog" aria-modal="true" aria-labelledby="consent-title" onSubmit={(e) => { e.preventDefault(); agree(); }}>
+        <h2 id="consent-title">Before we call</h2>
+        <p className="fine">Calls are handled by AI voice assistants. By continuing, you confirm you're 18+ and outside the EEA, Switzerland and the UK. Google may use the audio to improve its services, and human reviewers may hear it. Don't share sensitive information.</p>
         <div className="row">
-          <button type="button" className="ghost" onClick={() => setShowStart(false)}>Cancel</button>
-          <button type="submit" className="start" autoFocus>Agree and start</button>
+          <button type="button" className="ghost" onClick={() => setShowConsent(false)}>Cancel</button>
+          <button type="submit" className="start" autoFocus>Agree and call</button>
         </div>
       </form>
     </div>}

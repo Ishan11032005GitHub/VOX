@@ -20,8 +20,12 @@ test("session enables live input and output transcription", () => {
   assert.deepEqual(SESSION_CONFIG.outputAudioTranscription, {});
 });
 
-test("voice instructions disclose AI identity and support code-switching", () => {
-  assert.match(INSTRUCTIONS, /personal AI assistant/i);
+test("voice instructions sound human, stay honest about being an assistant, and support code-switching", () => {
+  assert.match(INSTRUCTIONS, /SOUND HUMAN, NOT LIKE AN AI/);
+  assert.match(INSTRUCTIONS, /Never sound like ChatGPT/);
+  assert.match(INSTRUCTIONS, /Never claim to be human/);
+  assert.match(INSTRUCTIONS, /Never offer, list or describe the other agents/);
+  assert.doesNotMatch(INSTRUCTIONS, /butler/);
   assert.match(INSTRUCTIONS, /Hindi and Hinglish/i);
   assert.match(INSTRUCTIONS, /set_reply_language/);
   assert.match(INSTRUCTIONS, /ask for it out loud/);

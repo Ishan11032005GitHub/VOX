@@ -58,6 +58,7 @@ type SessionResult = {
   guests: VoiceName[];
   speakingAgent: VoiceName | null;
   dismissGuest: (agent: VoiceName) => void;
+  inviteAgent: (agent: VoiceName) => void;
   chooseAgent: (voice: VoiceName) => void;
   closeAgentPicker: () => void;
   setVoice: (voice: VoiceName, notice?: string) => void;
@@ -194,7 +195,10 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
   const micRef = useRef<MediaStream | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
   const sourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
-  const processorRef = useRef<ScriptProcessorNode | null>(null);
+  const processorRef = useRef<AudioNode | null>(null);
+  const outLevelRef = useRef(0);
+  const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
+  const activeRef = useRef(false);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const playbackSourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
   const nextPlaybackTimeRef = useRef(0);
@@ -207,6 +211,8 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
   const transcriptBuffersRef = useRef<{ user: { id: string; text: string } | null; assistant: { id: string; text: string } | null }>({ user: null, assistant: null });
   const startingRef = useRef(false);
   const startRef = useRef<(() => Promise<void>) | null>(null);
+  const endRef = useRef<(() => void) | null>(null);
+  const toggleMuteRef = useRef<(() => void) | null>(null);
   const retryTimerRef = useRef<number | null>(null);
   const retryCountRef = useRef(0);
   const restoreContextRef = useRef(false);
@@ -325,8 +331,10 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
     socketReadyRef.current = false;
     if (socket && socket.readyState < WebSocket.CLOSING) socket.close();
     if (processorRef.current) {
-      processorRef.current.onaudioprocess = null;
-      processorRef.current.disconnect();
+      const node = processorRef.current as AudioNode & { onaudioprocess?: unknown; port?: MessagePort };
+      if ("onaudioprocess" in node) node.onaudioprocess = null;
+      if (node.port) node.port.onmessage = null;
+      node.disconnect();
       processorRef.current = null;
     }
     sourceRef.current?.disconnect();
@@ -344,7 +352,25 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
     ignoreOutputRef.current = false;
   }, [stopPlayback]);
 
+  // Keep the screen awake during a call (stops the phone auto-locking, which pauses the mic in many browsers).
+  const holdWakeLock = useCallback(async () => {
+    try {
+      const nav = navigator as Navigator & { wakeLock?: { request: (type: "screen") => Promise<{ release: () => Promise<void> }> } };
+      if (!nav.wakeLock || document.visibilityState !== "visible" || wakeLockRef.current) return;
+      const lock = await nav.wakeLock.request("screen");
+      wakeLockRef.current = lock;
+      (lock as unknown as EventTarget).addEventListener?.("release", () => { if (wakeLockRef.current === lock) wakeLockRef.current = null; });
+    } catch { /* not supported or denied (e.g. battery saver) */ }
+  }, []);
+  const releaseWakeLock = useCallback(() => {
+    const lock = wakeLockRef.current; wakeLockRef.current = null;
+    void lock?.release().catch(() => undefined);
+  }, []);
+
   const end = useCallback(() => {
+    activeRef.current = false;
+    releaseWakeLock();
+    try { if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "none"; } catch { /* ignore */ }
     sessionIdRef.current += 1;
     for (const id of timersRef.current.keys()) window.clearTimeout(id);
     setAgentPickerOpen(false);
@@ -520,6 +546,18 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
   assistantToolRef.current = assistantTool;
 
   const start = useCallback(async (userName?: string) => {
+    activeRef.current = true;
+    void holdWakeLock();
+    // Show the call on the lock screen / notification shade with mute and hang-up controls where supported.
+    try {
+      if ("mediaSession" in navigator) {
+        navigator.mediaSession.metadata = new MediaMetadata({ title: `Call with ${voiceRef.current}`, artist: "Vox" });
+        navigator.mediaSession.playbackState = "playing";
+        const ms = navigator.mediaSession as MediaSession & { setActionHandler: (a: string, h: (() => void) | null) => void };
+        try { ms.setActionHandler("hangup", () => endRef.current?.()); } catch { /* unsupported action */ }
+        try { ms.setActionHandler("togglemicrophone", () => toggleMuteRef.current?.()); } catch { /* unsupported action */ }
+      }
+    } catch { /* ignore */ }
     if (startingRef.current || socketRef.current) return;
     if (typeof userName === "string") userNameRef.current = cleanUserName(userName);
     const attemptId = ++sessionIdRef.current;
@@ -614,14 +652,10 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
       socket.binaryType = "arraybuffer";
       socketRef.current = socket;
       const inputSource = context.createMediaStreamSource(mic);
-      const processor = context.createScriptProcessor(4096, 1, 1);
       const silentGain = context.createGain();
       silentGain.gain.value = 0;
-      inputSource.connect(processor);
-      processor.connect(silentGain);
       silentGain.connect(context.destination);
       sourceRef.current = inputSource;
-      processorRef.current = processor;
       const analyser = context.createAnalyser();
       analyser.fftSize = 256;
       analyser.smoothingTimeConstant = 0.82;
@@ -638,24 +672,29 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
       idleNudgesRef.current = 0;
 
       const resampler = new SpeechResampler(context.sampleRate);
-      processor.onaudioprocess = (event) => {
+      const outBuf = new Float32Array(analyser.fftSize);
+      const processMic = (input: Float32Array) => {
         if (!socketReadyRef.current || socket.readyState !== WebSocket.OPEN) return;
+        // How loud the agent's own voice is right now: its echo scales with this.
+        analyser.getFloatTimeDomainData(outBuf);
+        let outSum = 0; for (let i = 0; i < outBuf.length; i++) outSum += outBuf[i] * outBuf[i];
+        outLevelRef.current = Math.max(Math.sqrt(outSum / outBuf.length), outLevelRef.current * 0.85);
         // Echo guard: while an agent is talking (and briefly after), its voice leaks from the speaker into the mic.
         // If Gemini hears that, it thinks the user interrupted and cuts the sentence off. So during playback we send
         // silence, and only let the mic through once the user is clearly speaking over it (loud, ~0.25 s sustained).
         const playing = playbackSourcesRef.current.size > 0 || Date.now() - playEndAtRef.current < 350;
         const gate = gateRef.current;
-        const cleaned = gate.process(event.inputBuffer.getChannelData(0), context.sampleRate, playing);
+        const cleaned = gate.process(input, context.sampleRate, playing);
         let samples = resampler.process(cleaned);
-        event.outputBuffer.getChannelData(0).fill(0);
         if (!samples.length) return;
         const sendPcm = (pcm: Int16Array) => socket.send(JSON.stringify({ realtimeInput: { audio: { data: encodeBase64(pcm), mimeType: `audio/pcm;rate=${INPUT_RATE}` } } }));
         if (playing && !bargeInRef.current) {
-          const strong = !mutedRef.current && gate.rms > Math.max(Math.min(gate.floor, 0.01) * 8, 0.06);
+          // Barge-in only when the mic is clearly louder than the agent's own echo would be (~0.35 s sustained).
+          const strong = !mutedRef.current && gate.rms > Math.max(Math.min(gate.floor, 0.01) * 8, 0.065, outLevelRef.current * 0.35);
           speechChunksRef.current = strong ? speechChunksRef.current + 1 : 0;
           heldRef.current.push(samples);
-          if (heldRef.current.length > 3) heldRef.current.shift();
-          if (speechChunksRef.current >= 3) {
+          if (heldRef.current.length > 4) heldRef.current.shift();
+          if (speechChunksRef.current >= 4) {
             // Real barge-in: duck (or stop a guest) at once, then give Gemini the words we held back.
             bargeInRef.current = true;
             if (guestPlayingRef.current) stopPlayback();
@@ -678,8 +717,22 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
           heldRef.current = [];
         }
         sendPcm(samples);
-        event.outputBuffer.getChannelData(0).fill(0);
       };
+      let captureNode: AudioNode;
+      try {
+        if (!context.audioWorklet) throw new Error("no AudioWorklet");
+        await context.audioWorklet.addModule("/mic-worklet.js");
+        const worklet = new AudioWorkletNode(context, "mic-capture", { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 1 });
+        worklet.port.onmessage = (event: MessageEvent<Float32Array>) => processMic(event.data);
+        captureNode = worklet;
+      } catch {
+        const processor = context.createScriptProcessor(4096, 1, 1); // older browsers
+        processor.onaudioprocess = (event) => { processMic(event.inputBuffer.getChannelData(0)); event.outputBuffer.getChannelData(0).fill(0); };
+        captureNode = processor;
+      }
+      inputSource.connect(captureNode);
+      captureNode.connect(silentGain);
+      processorRef.current = captureNode;
 
       const drawLevel = () => {
         if (!analyserRef.current || !mountedRef.current) return;
@@ -717,7 +770,11 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
         if (audioContext.state === "suspended") {
           void audioContext.resume().catch(error => console.error("[VOX] resume failed", error));
         }
-        const playAt = Math.max(audioContext.currentTime + (playbackSourcesRef.current.size === 0 ? 0.12 : 0), nextPlaybackTimeRef.current);
+        // Jitter buffer: start each reply ~0.28 s ahead, and if the network falls behind mid-reply,
+        // re-buffer 0.18 s instead of playing chunk-by-chunk with gaps (which sounds broken and halting).
+        const nowT = audioContext.currentTime;
+        const underrun = nextPlaybackTimeRef.current < nowT + 0.03;
+        const playAt = underrun ? nowT + (playbackSourcesRef.current.size === 0 ? 0.28 : 0.18) : nextPlaybackTimeRef.current;
         try { source.start(playAt); } catch (error) {
           source.disconnect();
           console.error("[VOX] playback scheduling failed", error);
@@ -793,10 +850,9 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
           pendingNoticeRef.current = null;
           if (!isRestore) {
             // Vox speaks first: greet the user and open the conversation.
-            // Every new conversation opens with the agent (voice) choice; a picker is shown on screen too.
+            // The user already picked who to call on the dial screen: just answer like a person picking up.
             const current = voiceRef.current;
-            const opener = `(Session started. You are ${current}, one of the Vox agents. ${userName ? `Greet ${userName} briefly by name and say your name.` : `Greet the user briefly and introduce yourself as ${current} from Vox.`} Then ask which agent they'd like to talk to: they can keep you or pick another, and they can bring more agents into a group call any time. The options: male voices Charon (deep and calm), Algieba (smooth), Puck (upbeat) and Fenrir (energetic); female voices Sulafat (warm), Aoede (breezy), Kore (confident) and Leda (youthful). Say them briskly and naturally, not like a list, and tell them they can tap one on screen or just say the name. Do not ask their name yet.)`;
-            setAgentPickerOpen(true);
+            const opener = `(The call has connected. You are ${current}. ${userName ? `Greet ${userName} by name` : "Greet them"} in one short, natural line like a friend picking up the phone${userName ? "" : ", say your name"}, and ask what's up. Don't mention other agents, Vox, or anything you can do.)`;
             socket.send(JSON.stringify({ clientContent: { turns: [{ role: "user", parts: [{ text: opener }] }], turnComplete: true } }));
             setState("thinking");
           }
@@ -979,6 +1035,13 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
   const closeAgentPicker = useCallback(() => setAgentPickerOpen(false), []);
 
   // Picking an agent (by tap or by voice) closes the picker. A new voice reconnects and introduces itself.
+  // "Add call": the user tapped an agent to bring into this call; the current agent invites them.
+  const inviteAgent = useCallback((name: VoiceName) => {
+    const socket = socketRef.current;
+    if (!socket || !socketReadyRef.current || socket.readyState !== WebSocket.OPEN || name === voiceRef.current || guestsRef.current.includes(name)) return;
+    socket.send(JSON.stringify({ clientContent: { turns: [{ role: "user", parts: [{ text: `(The user tapped to add ${name} to this call. Say a very short line like "Sure, adding ${name}", then call ask_agent for ${name} with the request "Join the call and say a quick hi".)` }] }], turnComplete: true } }));
+  }, []);
+
   const chooseAgent = useCallback((next: VoiceName) => {
     setAgentPickerOpen(false);
     const askName = userNameRef.current ? "" : " Then ask what you should call them.";
@@ -1027,6 +1090,18 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
     };
   }, [cleanup]);
   useEffect(() => { startRef.current = start; }, [start]);
+  useEffect(() => { endRef.current = end; toggleMuteRef.current = toggleMute; }, [end, toggleMute]);
+  // Back from the background or an unlocked screen: re-take the wake lock and wake the audio engine.
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState !== "visible" || !activeRef.current) return;
+      void holdWakeLock();
+      const ctx = audioContextRef.current;
+      if (ctx && ctx.state !== "running") void ctx.resume().catch(() => undefined);
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [holdWakeLock]);
 
-  return { state, error, transcript, muted, responseMode, level, diagnostics, startedAt, start, end, toggleMute, toggleResponseMode, interrupt, ambienceOn, toggleAmbience, liveNews, setLiveNews, userName, forgetName, replyLanguage, pendingLink, clearLink, voice, setVoice, agentPickerOpen, chooseAgent, closeAgentPicker, guests, speakingAgent, dismissGuest };
+  return { state, error, transcript, muted, responseMode, level, diagnostics, startedAt, start, end, toggleMute, toggleResponseMode, interrupt, ambienceOn, toggleAmbience, liveNews, setLiveNews, userName, forgetName, replyLanguage, pendingLink, clearLink, voice, setVoice, agentPickerOpen, chooseAgent, closeAgentPicker, guests, speakingAgent, dismissGuest, inviteAgent };
 }
