@@ -81,5 +81,7 @@ test("male and female voices are selectable and validated", () => {
   assert.match(female.systemInstruction.parts[0].text, /Your voice is female/);
   assert.equal("enableAffectiveDialog" in SESSION_CONFIG, false);
   assert.match(INSTRUCTIONS, /infer the emotional beat/i);
+  assert.match(INSTRUCTIONS, /Names of cricketers, celebrities or politicians inside a joke do not make it a news request/i);
+  assert.match(INSTRUCTIONS, /laughter must be heard in the delivery/i);
   assert.match(INSTRUCTIONS, /VOICE DELIVERY/);
 });
