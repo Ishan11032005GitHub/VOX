@@ -29,6 +29,9 @@ test("voice instructions sound human, stay honest about being an assistant, and 
   assert.match(INSTRUCTIONS, /Hindi and Hinglish/i);
   assert.match(INSTRUCTIONS, /dialect, regional vocabulary, formality, rhythm, code-switching/i);
   assert.match(INSTRUCTIONS, /18\+ slang, profanity or gaalis/i);
+  assert.match(INSTRUCTIONS, /Distinguish casual swearing from abuse aimed at you/i);
+  assert.match(INSTRUCTIONS, /drop the warm helpful tone/i);
+  assert.match(INSTRUCTIONS, /will not continue this exchange/i);
   assert.match(INSTRUCTIONS, /Start responding as soon as/i);
   assert.match(INSTRUCTIONS, /set_reply_language/);
   assert.match(INSTRUCTIONS, /ask for it out loud/);
