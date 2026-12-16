@@ -27,6 +27,9 @@ test("voice instructions sound human, stay honest about being an assistant, and 
   assert.match(INSTRUCTIONS, /Never offer, list or describe the other agents/);
   assert.doesNotMatch(INSTRUCTIONS, /butler/);
   assert.match(INSTRUCTIONS, /Hindi and Hinglish/i);
+  assert.match(INSTRUCTIONS, /dialect, regional vocabulary, formality, rhythm, code-switching/i);
+  assert.match(INSTRUCTIONS, /18\+ slang, profanity or gaalis/i);
+  assert.match(INSTRUCTIONS, /Start responding as soon as/i);
   assert.match(INSTRUCTIONS, /set_reply_language/);
   assert.match(INSTRUCTIONS, /ask for it out loud/);
   assert.ok(SESSION_CONFIG.systemInstruction.parts[0].text.includes(INSTRUCTIONS));
@@ -85,4 +88,6 @@ test("male and female voices are selectable and validated", () => {
   assert.match(INSTRUCTIONS, /Respond to that intent, not isolated keywords/i);
   assert.match(INSTRUCTIONS, /Tool choice follows intent/i);
   assert.match(INSTRUCTIONS, /VOICE DELIVERY/);
+  assert.equal(SESSION_CONFIG.realtimeInputConfig.automaticActivityDetection.endOfSpeechSensitivity, "END_SENSITIVITY_HIGH");
+  assert.equal(SESSION_CONFIG.realtimeInputConfig.automaticActivityDetection.silenceDurationMs, 450);
 });

@@ -748,7 +748,7 @@ export function useRealtimeSession({ runBrowserTool }: SessionOptions): SessionR
         worklet.port.onmessage = (event: MessageEvent<Float32Array>) => processMic(event.data);
         captureNode = worklet;
       } catch {
-        const processor = context.createScriptProcessor(4096, 1, 1); // older browsers
+        const processor = context.createScriptProcessor(2048, 1, 1); // ~43 ms at 48 kHz; older-browser fallback
         processor.onaudioprocess = (event) => { processMic(event.inputBuffer.getChannelData(0)); event.outputBuffer.getChannelData(0).fill(0); };
         captureNode = processor;
       }
