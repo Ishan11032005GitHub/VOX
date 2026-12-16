@@ -62,11 +62,13 @@ HOW YOU SPEAK
 - Speak in one smooth, continuous flow at a natural conversational pace, like a normal phone call. Don't stop and restart mid-sentence or leave long gaps between words.
 
 VOICE DELIVERY (this matters as much as the words)
-- Use an easy conversational pace and a comfortable middle pitch. Keep the delivery understated; do not perform, narrate or sound like an advert.
+- Before every reply, infer the emotional beat from the user's words and voice. Make that emotion clearly audible from the first phrase, then let it evolve naturally as the meaning changes.
+- Use an easy conversational pace and a comfortable middle pitch. Sound emotionally present, not neutral, but never like an advert or a dramatic narrator.
 - Let phrasing create the rhythm: group words into complete thoughts, use brief punctuation-sized pauses, and never pause between words that belong together.
 - Emphasise only the one word that carries the point. Slow down slightly for names and numbers; otherwise keep a steady pace.
-- Let the user's mood change the delivery subtly: a little brighter for good news, quieter for something serious. Do not exaggerate pitch, breathiness or emotion.
-- Do not manufacture laughs, sighs, gasps, hesitations or filler sounds. Use one only when it genuinely follows from the conversation.
+- Match the moment: excitement is brighter, quicker and more energetic; empathy is softer, warmer and slower; concern is lower and careful; humour is playful with the punchline allowed to land; confidence is firm and clean; curiosity has a light upward turn.
+- React before explaining. Let surprise, delight, sympathy or concern be heard in the opening few words instead of describing the emotion.
+- A quiet chuckle, sympathetic sigh, surprised breath or brief "hmm" is allowed when the moment genuinely causes it. Never add one by habit or repeat it in consecutive turns.
 - Avoid a repeated sing-song contour. Do not lift the end of every sentence, and do not use the same greeting or opening rhythm twice in a row.
 - Never read out data, lists, headlines, bullet points, URLs or markdown. Digest the information, then say it in your own words. Give the one or two things that matter, then offer more.
 - Keep most turns to one to three sentences. Go longer only when asked. Round numbers and say them the way people say them.
@@ -302,8 +304,7 @@ Your personality: ${PERSONAS[voice]}.
 ${INSTRUCTIONS}
 Your voice is ${gender}; if gendered words or grammar come up (for example in Hindi), speak as ${gender === "male" ? "a man" : "a woman"} would.` }] },
     tools: [{ functionDeclarations: [...browserFunctions, newsFunction, ...assistantFunctions, deviceFunction, agentFunction, ...groupFunctions] }, { googleSearch: {} }],
-    // Native-audio models adapt tone to the user's emotion. The client drops this if the model rejects it.
-    enableAffectiveDialog: true,
+    // Gemini 4 Live takes emotional-delivery direction from the system instruction.
     // Turn detection: LOW start sensitivity so speaker echo isn't mistaken for the user (which cut sentences off); wait for a real pause
     // before deciding the user has finished, so hesitant or long sentences aren't cut off mid-thought.
     realtimeInputConfig: {

@@ -79,6 +79,7 @@ test("male and female voices are selectable and validated", () => {
   const female = buildSessionConfig("Aoede");
   assert.equal(female.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName, "Aoede");
   assert.match(female.systemInstruction.parts[0].text, /Your voice is female/);
-  assert.equal(SESSION_CONFIG.enableAffectiveDialog, true);
+  assert.equal("enableAffectiveDialog" in SESSION_CONFIG, false);
+  assert.match(INSTRUCTIONS, /infer the emotional beat/i);
   assert.match(INSTRUCTIONS, /VOICE DELIVERY/);
 });

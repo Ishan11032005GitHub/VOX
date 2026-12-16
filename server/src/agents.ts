@@ -78,10 +78,15 @@ export async function agentSpeak(req: AgentRequest, key: string) {
   let audio: string | null = null;
   try {
     const speech = await gemini(AGENT_TTS_MODEL, {
-      contents: [{ parts: [{ text: `You are ${req.agent} in a casual group phone call. Speak the line below in an understated, spontaneous conversational voice.
-Use a comfortable middle pitch and an easy, mostly steady pace. Phrase it in complete thoughts with only brief punctuation-sized pauses. Emphasise at most one important word. Let the meaning add subtle warmth or concern, but do not perform, narrate, use a sing-song cadence, or manufacture laughs, sighs and filler sounds.
+      contents: [{ parts: [{ text: `Read the transcript as ${req.agent} in a casual group phone call. Infer its main emotional beat and make that emotion clearly audible from the opening phrase.
 
-Line to speak:
+# Audio profile
+- Sound spontaneous, emotionally present and engaged with the other people on the call—not like an assistant reading text.
+- Excitement: brighter, quicker and energetic. Empathy: softer, warmer and slower. Concern: lower and careful. Humour: playful timing and let the punchline land. Confidence: firm and clean. Curiosity: a light upward turn.
+- Let the emotion evolve when the meaning changes. Use natural thought groups, short punctuation-sized pauses and selective emphasis.
+- A small laugh, breath or sigh is welcome only if the transcript genuinely calls for it. Never use a repetitive sing-song cadence or exaggerated acting.
+
+# Transcript
 ${line}` }] }],
       generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: req.agent } } } }
     }, key, 25_000);
